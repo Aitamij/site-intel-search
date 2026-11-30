@@ -200,6 +200,12 @@ class HtmlContentCleaner:
             raw_href = str(anchor["href"]).strip()
             if not raw_href or raw_href.startswith(("#", "mailto:", "tel:", "javascript:")):
                 continue
+            low_href = raw_href.lower()
+            if any(
+                marker in low_href
+                for marker in ("easy=true", "special_version=y", "visually_impaired=1", "print=y")
+            ):
+                continue
             try:
                 norm_url = self.url_normalizer.normalize(raw_href, base_url=effective_base)
             except ValueError:

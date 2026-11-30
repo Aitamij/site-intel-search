@@ -171,3 +171,39 @@ def test_html_pages_prioritized_over_multipage_pdf_documents():
     assert [g.source_id for g in groups] == ["src_html_vt", "src_pdf_1", "src_pdf_2"]
     assert groups[0].source_format == DocumentFormat.HTML
     assert groups[1].source_format == DocumentFormat.PDF
+
+
+def test_post_filter_strips_accessibility_query_params_and_deduplicates():
+    pf = ResponsePostFilter(max_snippet_chars=200, max_sources=5)
+    candidates = [
+        SearchHit(
+            chunk_id="c_easy",
+            site_id="site-a",
+            source_id="src_easy",
+            url="https://ashauszn.gov74.ru/ashauszn/contacts/phonenumbers.htm?easy=true",
+            title="Телефонный справочник",
+            source_format=DocumentFormat.HTML,
+            text="Контакты отделов управления социальной защиты.",
+            rrf_score=0.030,
+        ),
+        SearchHit(
+            chunk_id="c_normal",
+            site_id="site-a",
+            source_id="src_normal",
+            url="https://ashauszn.gov74.ru/ashauszn/contacts/phonenumbers.htm",
+            title="Телефонный справочник",
+            source_format=DocumentFormat.HTML,
+            text="Контакты отделов управления социальной защиты населения.",
+            rrf_score=0.029,
+        ),
+    ]
+
+    groups = pf.build_verified_sources(
+        site_id="site-a",
+        allowed_hosts=["ashauszn.gov74.ru"],
+        candidates=candidates,
+        selected_chunk_ids=["c_easy", "c_normal"],
+    )
+    assert len(groups) == 1
+    assert groups[0].url == "https://ashauszn.gov74.ru/ashauszn/contacts/phonenumbers.htm"
+    assert "easy=" not in groups[0].url

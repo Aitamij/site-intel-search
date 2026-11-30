@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from site_search_common.schemas import DocumentFormat, SearchHit, SourceGroup
-from site_search_common.url_utils import HostValidator
+from site_search_common.url_utils import HostValidator, UrlNormalizer
 
 
 class ResponsePostFilter:
@@ -15,11 +15,13 @@ class ResponsePostFilter:
         max_sources: int = 5,
         prefer_html_pages: bool = True,
         min_relative_score_ratio: float = 0.45,
+        url_normalizer: UrlNormalizer | None = None,
     ) -> None:
         self.max_snippet_chars = max_snippet_chars
         self.max_sources = max_sources
         self.prefer_html_pages = prefer_html_pages
         self.min_relative_score_ratio = min_relative_score_ratio
+        self.url_normalizer = url_normalizer or UrlNormalizer()
 
     def build_verified_sources(
         self,
@@ -29,11 +31,11 @@ class ResponsePostFilter:
         candidates: list[SearchHit],
         selected_chunk_ids: list[str],
     ) -> list[SourceGroup]:
-        """Отбирает проверенные фрагменты индекса, фильтрует URL по домену, группирует по источнику и отдаёт приоритет веб-страницам."""
+        """Отбирает проверенные фрагменты индекса, очищает URL от параметров версии для слабовидящих/печати, проверяет домен и отдаёт приоритет веб-страницам."""
         validator = HostValidator(allowed_hosts)
         candidate_map: dict[str, SearchHit] = {c.chunk_id: c for c in candidates}
 
-        verified_hits: list[SearchHit] = []
+        verified_hits: list[tuple[SearchHit, str, str]] = []
         seen_chunk_ids: set[str] = set()
 
         for cid in selected_chunk_ids:
@@ -46,20 +48,25 @@ class ResponsePostFilter:
             if hit.site_id != site_id:
                 # Строгая изоляция по сайту (ФТ-13, НТ-02)
                 continue
-            if not validator.is_host_allowed(hit.url):
+            try:
+                canonical_url = self.url_normalizer.normalize(hit.url)
+            except ValueError:
+                continue
+            if not validator.is_host_allowed(canonical_url):
                 # Запрещаем любые ссылки вне разрешённых хостов сайта (ФТ-16)
                 continue
+            canonical_source_id = UrlNormalizer.compute_source_id(canonical_url)
             seen_chunk_ids.add(cid)
-            verified_hits.append(hit)
+            verified_hits.append((hit, canonical_url, canonical_source_id))
 
-        # Группировка всех проверенных фрагментов по источнику (ФТ-13)
+        # Группировка всех проверенных фрагментов по каноническому URL источника (ФТ-13)
         grouped: dict[str, SourceGroup] = {}
-        for hit in verified_hits:
-            if hit.source_id not in grouped:
-                grouped[hit.source_id] = SourceGroup(
+        for hit, canonical_url, canonical_source_id in verified_hits:
+            if canonical_source_id not in grouped:
+                grouped[canonical_source_id] = SourceGroup(
                     source_id=hit.source_id,
                     title=hit.title,
-                    url=hit.url,
+                    url=canonical_url,
                     source_format=hit.source_format,
                     page_numbers=[hit.page_number] if hit.page_number is not None else [],
                     snippet=self._make_snippet(hit.text),
@@ -67,7 +74,7 @@ class ResponsePostFilter:
                     matched_chunk_ids=[hit.chunk_id],
                 )
             else:
-                grp = grouped[hit.source_id]
+                grp = grouped[canonical_source_id]
                 if hit.page_number is not None and hit.page_number not in grp.page_numbers:
                     grp.page_numbers.append(hit.page_number)
                     grp.page_numbers.sort()
