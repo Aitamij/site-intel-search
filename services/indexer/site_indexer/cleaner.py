@@ -46,7 +46,7 @@ class ListingPageDetector:
 
     def __init__(
         self,
-        min_content_chars: int = 240,
+        min_content_chars: int = 80,
         max_link_density: float = 0.65,
     ) -> None:
         self.min_content_chars = min_content_chars
@@ -68,14 +68,19 @@ class ListingPageDetector:
         if meta_type and str(meta_type.get("content", "")).lower() == "listing":
             return True
 
-        # Если trafilatura извлекла содержательный текст (не шапку/меню), страница не является простым перечнем
+        # Если извлечён содержательный текст (не шапка/меню), страница не является простым перечнем
         if text_len >= 600:
             return False
 
-        main_block = soup.find("main") or soup.find("article")
+        # Приоритет отдаём <article> перед <main>, т.к. <main> часто содержит боковое меню
+        main_block = soup.find("article") or soup.find("main")
         if main_block is None:
-            # На сайтах без семантических тегов <main>/<article> исключаем шапку, меню и подвал
             clone = BeautifulSoup(str(soup.body or soup), "lxml")
+            for tag in clone(["script", "style", "noscript", "nav", "header", "footer", "aside"]):
+                tag.decompose()
+            main_block = clone
+        else:
+            clone = BeautifulSoup(str(main_block), "lxml")
             for tag in clone(["script", "style", "noscript", "nav", "header", "footer", "aside"]):
                 tag.decompose()
             main_block = clone
@@ -84,8 +89,13 @@ class ListingPageDetector:
         if not total_block_text:
             return True
 
-        links = main_block.find_all("a", href=True)
-        link_text_len = sum(len(a.get_text(" ", strip=True)) for a in links)
+        # Исключаем контактные ссылки mailto:/tel: — это часть контента, а не навигационный перечень
+        nav_links = [
+            a
+            for a in main_block.find_all("a", href=True)
+            if not str(a["href"]).strip().lower().startswith(("mailto:", "tel:", "#"))
+        ]
+        link_text_len = sum(len(a.get_text(" ", strip=True)) for a in nav_links)
         link_density = link_text_len / max(len(total_block_text), 1)
 
         path = urlparse(url).path.lower().rstrip("/")
@@ -94,7 +104,7 @@ class ListingPageDetector:
             for hint in self._LISTING_URL_HINTS
         )
 
-        if link_density >= self.max_link_density and len(links) >= 4:
+        if link_density >= self.max_link_density and len(nav_links) >= 4:
             return True
         if is_hint_path and link_density >= 0.45 and text_len < 600:
             return True
@@ -102,7 +112,12 @@ class ListingPageDetector:
 
 
 class HtmlContentCleaner:
-    """Извлекает заголовок, основной текст (trafilatura) и ссылки из HTML-страниц (ФТ-06)."""
+    """Извлекает заголовок, основной текст (trafilatura + <article>) и ссылки из HTML-страниц (ФТ-06)."""
+
+    _BOILERPLATE_CLASS_RE = re.compile(
+        r"(b-tech-message|cookie[-_]?banner|cookie[-_]?notice|browser[-_]?warning|modal[-_]?dialog)",
+        re.IGNORECASE,
+    )
 
     def __init__(
         self,
@@ -113,27 +128,44 @@ class HtmlContentCleaner:
         self.listing_detector = listing_detector or ListingPageDetector()
 
     def clean(self, html: str, url: str) -> CleanedHtmlPage:
-        """Выполняет очистку HTML от навигации/футеров и собирает ссылки на страницы и вложения."""
+        """Выполняет очистку HTML от навигации/футеров/технических баннеров и собирает ссылки."""
         soup = BeautifulSoup(html, "lxml")
         title = self._extract_title(soup, url)
 
         page_links, attachment_links = self._discover_links(soup, url)
 
+        # Удаляем технические баннеры (предупреждения о сертификатах/cookie/модалки) до запуска trafilatura
+        sanitized_html = self._strip_boilerplate_html(soup)
+
         # Основной экстрактор — trafilatura (удаляет шапки, меню, подвалы)
         extracted = trafilatura.extract(
-            html,
+            sanitized_html,
             url=url,
             include_comments=False,
             include_tables=True,
             include_links=False,
             favor_recall=True,
         )
+        extracted_norm = self._normalize_text(extracted or "")
 
-        # Fallback: если trafilatura вернула пусто на короткой/структурированной странице, берём <main>/<article>
-        if not extracted or len(extracted.strip()) < 60:
-            extracted = self._fallback_extract_text(soup)
+        # Страховка для страниц с коротким текстом внутри <article> (в том числе с <br/> вместо <p>)
+        article_text = self._extract_article_text(soup)
+        if article_text and len(article_text) >= 60:
+            if not extracted_norm or len(extracted_norm) < int(len(article_text) * 0.65):
+                extracted_norm = article_text
+            else:
+                art_words = set(re.findall(r"[а-яёa-z0-9]{4,}", article_text.lower()))
+                ext_words = set(re.findall(r"[а-яёa-z0-9]{4,}", extracted_norm.lower()))
+                if art_words and len(art_words & ext_words) / len(art_words) < 0.35:
+                    extracted_norm = article_text
 
-        cleaned_text = self._normalize_text(extracted or "")
+        # Fallback: если trafilatura и <article> вернули пусто, берём <main>/<body> без служебных тегов
+        if len(extracted_norm) < 60:
+            fallback = self._normalize_text(self._fallback_extract_text(soup))
+            if len(fallback) > len(extracted_norm):
+                extracted_norm = fallback
+
+        cleaned_text = extracted_norm
         is_listing = self.listing_detector.is_listing_page(url, cleaned_text, soup)
         content_hash = hashlib.sha256(cleaned_text.encode("utf-8")).hexdigest()
 
@@ -146,6 +178,29 @@ class HtmlContentCleaner:
             page_links=page_links,
             attachment_links=attachment_links,
         )
+
+    @classmethod
+    def _strip_boilerplate_html(cls, soup: BeautifulSoup) -> str:
+        clone = BeautifulSoup(str(soup), "lxml")
+        for tag in clone.find_all(attrs={"role": "dialog"}):
+            tag.decompose()
+        for tag in clone.find_all(attrs={"aria-modal": "true"}):
+            tag.decompose()
+        for tag in clone.find_all(class_=cls._BOILERPLATE_CLASS_RE):
+            tag.decompose()
+        return str(clone)
+
+    @classmethod
+    def _extract_article_text(cls, soup: BeautifulSoup) -> str:
+        article = soup.find("article")
+        if article is None:
+            return ""
+        clone = BeautifulSoup(str(article), "lxml")
+        for tag in clone(["script", "style", "noscript", "nav", "header", "footer", "aside"]):
+            tag.decompose()
+        for br in clone.find_all("br"):
+            br.replace_with("\n")
+        return cls._normalize_text(clone.get_text("\n", strip=True))
 
     @staticmethod
     def _extract_title(soup: BeautifulSoup, fallback_url: str) -> str:

@@ -95,6 +95,37 @@ def test_html_cleaner_respects_base_href_and_strips_nav_for_listing_check():
     assert "https://ashauszn.gov74.ru/files/norm_act/polozhenie.pdf" in att_urls
 
 
+def test_html_cleaner_extracts_short_article_with_br_and_ignores_tech_banner():
+    cleaner = HtmlContentCleaner()
+    html = """<!DOCTYPE html>
+    <html lang="ru">
+    <head><title>Обратная связь для сообщений о фактах коррупции</title></head>
+    <body>
+      <div class="b-tech-message">
+        <p>Как без проблем открывать сайты? Из-за ограничений зарубежных браузеров используйте
+        Яндекс Браузер или ChromiumGOST либо установите корневые сертификаты Минцифры на устройство.</p>
+      </div>
+      <main>
+        <nav>
+          <a href="/a">Раздел 1</a><a href="/b">Раздел 2</a>
+          <a href="/c">Раздел 3</a><a href="/d">Раздел 4</a>
+        </nav>
+        <article class="article-news">
+          Любой гражданин может сообщить в Комиссию по противодействию коррупции в Управлении:<br/>
+          1. На телефон горячей линии +7 351 59 9 50 10<br/>
+          2. На адрес электронной почты: <a href="mailto:uszn03@minsoc74.ru">uszn03@minsoc74.ru</a>
+        </article>
+      </main>
+    </body>
+    </html>"""
+
+    cleaned = cleaner.clean(html, "https://ashauszn.gov74.ru/ashauszn/anticorruption/obrsvyaz.htm")
+    assert cleaned.is_listing is False
+    assert "горячей линии" in cleaned.text
+    assert "+7 351 59 9 50 10" in cleaned.text
+    assert "ChromiumGOST" not in cleaned.text
+
+
 def test_html_cleaner_removes_nav_and_detects_listing():
     cleaner = HtmlContentCleaner()
     listing_html = (ROOT / "demo-site" / "news" / "index.html").read_text(encoding="utf-8")
