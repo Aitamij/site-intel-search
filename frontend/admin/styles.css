@@ -262,6 +262,7 @@ body {
 .field input[type="url"],
 .field input[type="password"],
 .field input[type="number"],
+.field select,
 .field textarea {
   border: 1px solid #CBD5E1;
   border-radius: 8px;
@@ -269,12 +270,47 @@ body {
   font-size: 13.5px;
   font-family: inherit;
   color: var(--text);
+  background: #FFFFFF;
 }
-.field input:focus, .field textarea:focus {
+.field input:focus, .field select:focus, .field textarea:focus {
   outline: none;
   border-color: var(--primary);
   box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
 }
+
+/* Profile & RBAC Users */
+.profile-info-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.sites-checklist {
+  max-height: 190px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #F8FAFC;
+}
+.site-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.site-chip {
+  display: inline-block;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #EFF6FF;
+  color: #1E40AF;
+  border: 1px solid #BFDBFE;
+}
+.role-admin { background: #EDE9FE; color: #5B21B6; }
+.role-user { background: #E0F2FE; color: #075985; }
 .checkboxes { justify-content: center; gap: 8px; }
 .check-row {
   display: flex;

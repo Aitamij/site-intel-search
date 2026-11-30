@@ -20,7 +20,7 @@ from site_search_common.opensearch_client import SearchIndexBackend, create_sear
 
 from .llm_agent import DialogAgent, RuleBasedDialogAgent, VllmGemmaDialogAgent
 from .repositories import AdminUserRepository
-from .routers import admin_jobs, admin_sites, auth, health, widget
+from .routers import admin_jobs, admin_sites, admin_users, auth, health, widget
 from .search_service import ChatOrchestrationService
 from .security import JwtTokenService
 from .sessions import SessionStore, create_session_store
@@ -133,6 +133,7 @@ def create_app(
 
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(admin_users.router)
     app.include_router(admin_sites.router)
     app.include_router(admin_jobs.router)
     app.include_router(widget.router)

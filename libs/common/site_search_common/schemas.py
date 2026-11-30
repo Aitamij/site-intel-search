@@ -18,6 +18,13 @@ class DocumentFormat(StrEnum):
     RTF = "rtf"
 
 
+class UserRole(StrEnum):
+    """Роли пользователей административной панели (вышестоящая организация / оператор сайта)."""
+
+    ADMIN = "admin"
+    USER = "user"
+
+
 class JobStatus(StrEnum):
     """Жизненный цикл фонового задания индексации (ФТ-03, ФТ-04)."""
 

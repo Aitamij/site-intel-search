@@ -11,9 +11,11 @@ from typing import Any
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
 
-from site_search_common.models import AdminUser
+from site_search_common.models import AdminUser, UserSiteAccess
+from site_search_common.schemas import UserRole
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -60,11 +62,14 @@ class JwtTokenService:
         self.algorithm = algorithm
         self.expire_minutes = expire_minutes
 
-    def create_access_token(self, user_id: str, username: str) -> str:
+    def create_access_token(
+        self, user_id: str, username: str, role: str = UserRole.ADMIN.value
+    ) -> str:
         now = datetime.now(timezone.utc)
         payload: dict[str, Any] = {
             "sub": user_id,
             "username": username,
+            "role": role,
             "iat": int(now.timestamp()),
             "exp": int((now + timedelta(minutes=self.expire_minutes)).timestamp()),
         }
@@ -116,10 +121,41 @@ def get_current_admin(
             detail="Некорректная полезная нагрузка токена.",
         )
 
-    user = db.get(AdminUser, user_id)
+    user = db.execute(
+        select(AdminUser)
+        .where(AdminUser.id == user_id)
+        .options(selectinload(AdminUser.site_accesses))
+    ).scalar_one_or_none()
     if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Учётная запись администратора не найдена или отключена.",
+            detail="Учётная запись пользователя не найдена или отключена.",
         )
     return user
+
+
+def require_superuser(current_user: AdminUser = Depends(get_current_admin)) -> AdminUser:
+    """Проверяет, что текущий пользователь обладает ролью администратора вышестоящей организации."""
+    if current_user.role != UserRole.ADMIN.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Операция доступна только администратору системы.",
+        )
+    return current_user
+
+
+def ensure_site_access(db: Session, user: AdminUser, site_id: str) -> None:
+    """Проверяет право доступа пользователя панели к конкретному сайту (RBAC)."""
+    if user.role == UserRole.ADMIN.value:
+        return
+    allowed = db.execute(
+        select(UserSiteAccess.site_id).where(
+            UserSiteAccess.user_id == user.id,
+            UserSiteAccess.site_id == site_id,
+        )
+    ).scalar_one_or_none()
+    if allowed is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="У вашей учётной записи нет доступа к выбранному сайту.",
+        )

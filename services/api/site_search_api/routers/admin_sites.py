@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from site_search_common.models import AdminUser, Site
 from site_search_common.opensearch_client import SearchIndexBackend
+from site_search_common.schemas import UserRole
 
 from ..api_schemas import (
     EmbedCodeResponse,
@@ -16,8 +17,13 @@ from ..api_schemas import (
     WidgetConfigResponse,
     WidgetConfigUpdateRequest,
 )
-from ..repositories import SiteRepository, WidgetRepository
-from ..security import get_current_admin, get_db_session
+from ..repositories import AdminUserRepository, SiteRepository, WidgetRepository
+from ..security import (
+    ensure_site_access,
+    get_current_admin,
+    get_db_session,
+    require_superuser,
+)
 
 router = APIRouter(prefix="/api/v1/admin/sites", tags=["admin-sites"])
 
@@ -55,12 +61,15 @@ def _serialize_site(site: Site, search_backend: SearchIndexBackend) -> SiteRespo
 @router.get("", response_model=list[SiteResponse])
 def list_sites(
     request: Request,
-    _admin: AdminUser = Depends(get_current_admin),
+    current_user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db_session),
 ) -> list[SiteResponse]:
-    """Возвращает перечень всех подключённых сайтов со сводкой индексации."""
+    """Возвращает перечень сайтов, доступных текущему пользователю (администратору — все)."""
     search_backend: SearchIndexBackend = request.app.state.search_backend
-    sites = SiteRepository.list_sites(db)
+    allowed_ids: set[str] | None = None
+    if current_user.role != UserRole.ADMIN.value:
+        allowed_ids = set(AdminUserRepository.get_allowed_site_ids(db, current_user))
+    sites = SiteRepository.list_sites(db, allowed_site_ids=allowed_ids)
     return [_serialize_site(s, search_backend) for s in sites]
 
 
@@ -68,10 +77,10 @@ def list_sites(
 def create_site(
     payload: SiteCreateRequest,
     request: Request,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_superuser),
     db: Session = Depends(get_db_session),
 ) -> SiteResponse:
-    """Регистрирует новый сайт, создаёт привязанный виджет и изолированный индекс OpenSearch (ВИ-01)."""
+    """Регистрирует новый сайт, создаёт привязанный виджет и изолированный индекс OpenSearch (только администратор)."""
     search_backend: SearchIndexBackend = request.app.state.search_backend
     site = SiteRepository.create_site(db, payload)
     search_backend.ensure_index(site.index_name)
@@ -82,10 +91,11 @@ def create_site(
 def get_site(
     site_id: str,
     request: Request,
-    _admin: AdminUser = Depends(get_current_admin),
+    current_user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db_session),
 ) -> SiteResponse:
-    """Возвращает подробные настройки конкретного сайта."""
+    """Возвращает подробные настройки конкретного сайта с проверкой прав доступа."""
+    ensure_site_access(db, current_user, site_id)
     site = SiteRepository.get_by_id(db, site_id)
     if site is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Сайт не найден.")
@@ -97,10 +107,11 @@ def update_site(
     site_id: str,
     payload: SiteUpdateRequest,
     request: Request,
-    _admin: AdminUser = Depends(get_current_admin),
+    current_user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db_session),
 ) -> SiteResponse:
-    """Обновляет настройки обхода и границы индексации сайта."""
+    """Обновляет настройки обхода и границы индексации доступного сайта."""
+    ensure_site_access(db, current_user, site_id)
     site = SiteRepository.get_by_id(db, site_id)
     if site is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Сайт не найден.")
@@ -112,10 +123,10 @@ def update_site(
 def delete_site(
     site_id: str,
     request: Request,
-    _admin: AdminUser = Depends(get_current_admin),
+    _admin: AdminUser = Depends(require_superuser),
     db: Session = Depends(get_db_session),
 ) -> Response:
-    """Удаляет сайт, его виджет, историю заданий и изолированный индекс OpenSearch."""
+    """Удаляет сайт, его виджет, историю заданий и изолированный индекс OpenSearch (только администратор)."""
     site = SiteRepository.get_by_id(db, site_id)
     if site is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Сайт не найден.")
@@ -131,10 +142,11 @@ def delete_site(
 @router.get("/{site_id}/widget", response_model=WidgetConfigResponse)
 def get_site_widget(
     site_id: str,
-    _admin: AdminUser = Depends(get_current_admin),
+    current_user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db_session),
 ) -> WidgetConfigResponse:
     """Возвращает настройки встраиваемого чат-виджета сайта (ФТ-02)."""
+    ensure_site_access(db, current_user, site_id)
     widget = WidgetRepository.get_by_site_id(db, site_id)
     if widget is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Виджет сайта не найден.")
@@ -145,10 +157,11 @@ def get_site_widget(
 def update_site_widget(
     site_id: str,
     payload: WidgetConfigUpdateRequest,
-    _admin: AdminUser = Depends(get_current_admin),
+    current_user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db_session),
 ) -> WidgetConfigResponse:
     """Обновляет заголовок, цвет, приветствие и статус активности чат-виджета (ВИ-02)."""
+    ensure_site_access(db, current_user, site_id)
     widget = WidgetRepository.get_by_site_id(db, site_id)
     if widget is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Виджет сайта не найден.")
@@ -160,10 +173,11 @@ def update_site_widget(
 def get_widget_embed_code(
     site_id: str,
     request: Request,
-    _admin: AdminUser = Depends(get_current_admin),
+    current_user: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db_session),
 ) -> EmbedCodeResponse:
     """Генерирует HTML-фрагмент для встраивания чат-виджета на страницы сайта (ФТ-02)."""
+    ensure_site_access(db, current_user, site_id)
     widget = WidgetRepository.get_by_site_id(db, site_id)
     if widget is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Виджет сайта не найден.")

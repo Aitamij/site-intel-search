@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
@@ -40,8 +40,18 @@ def create_engine_and_session(database_url: str) -> tuple[Engine, sessionmaker[S
 
 
 def init_db(engine: Engine) -> None:
-    """Создаёт таблицы БД, если они ещё не существуют."""
+    """Создаёт таблицы БД и выполняет совместимую миграцию новых колонок."""
     # Импорт моделей гарантирует их регистрацию в Base.metadata
     from . import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+
+    # Автоматическая миграция для существующих БД без колонки admin_users.role
+    inspector = inspect(engine)
+    if "admin_users" in inspector.get_table_names():
+        columns = {col["name"] for col in inspector.get_columns("admin_users")}
+        if "role" not in columns:
+            with engine.begin() as conn:
+                conn.execute(
+                    text("ALTER TABLE admin_users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'admin'")
+                )

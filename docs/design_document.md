@@ -119,21 +119,26 @@ sequenceDiagram
 | Контроллер (роутер) | Метод и URI | Авторизация | Входные параметры / тело | Выходная схема | Назначение и требования |
 | --- | --- | --- | --- | --- | --- |
 | `health.py` | `GET /api/v1/health` | Публичный | — | JSON (`status`, `opensearch_mode`, `redis_mode`, `llm_model`) | Мониторинг состояния API-сервера. |
-| `auth.py` | `POST /api/v1/admin/auth/login` | Публичный | `LoginRequest` (`username`, `password`) | `TokenResponse` (JWT) | Аутентификация администратора (ФТ-18, НТ-02). |
-| `auth.py` | `GET /api/v1/admin/auth/me` | Bearer JWT | — | `AdminProfileResponse` | Получение профиля текущего администратора. |
-| `admin_sites.py` | `GET /api/v1/admin/sites` | Bearer JWT | — | `list[SiteResponse]` | Список подключённых сайтов со счётчиками фрагментов. |
-| `admin_sites.py` | `POST /api/v1/admin/sites` | Bearer JWT | `SiteCreateRequest` | `SiteResponse` (`201`) | Регистрация сайта, создание виджета и индекса OpenSearch (ВИ-01, ФТ-01). |
-| `admin_sites.py` | `GET /api/v1/admin/sites/{site_id}` | Bearer JWT | `site_id` (path) | `SiteResponse` | Детальная карточка настроек сайта. |
-| `admin_sites.py` | `PATCH /api/v1/admin/sites/{site_id}` | Bearer JWT | `SiteUpdateRequest` | `SiteResponse` | Обновление границ обхода, глубины и исключений (ФТ-01). |
-| `admin_sites.py` | `DELETE /api/v1/admin/sites/{site_id}` | Bearer JWT | `site_id` (path) | `204 No Content` | Удаление сайта, виджета, истории заданий и индекса OpenSearch. |
-| `admin_sites.py` | `GET /api/v1/admin/sites/{site_id}/widget` | Bearer JWT | `site_id` (path) | `WidgetConfigResponse` | Чтение конфигурации чат-виджета (ФТ-02). |
-| `admin_sites.py` | `PATCH /api/v1/admin/sites/{site_id}/widget` | Bearer JWT | `WidgetConfigUpdateRequest` | `WidgetConfigResponse` | Настройка заголовка, цвета, приветствия и статуса виджета (ВИ-02). |
-| `admin_sites.py` | `GET /api/v1/admin/sites/{site_id}/widget/embed-code` | Bearer JWT | `site_id` (path) | `EmbedCodeResponse` | Генерация готового `<script>`-кода встраивания (ФТ-02). |
-| `admin_jobs.py` | `POST /api/v1/admin/sites/{site_id}/jobs` | Bearer JWT | `JobCreateRequest` (`initial` \| `reindex`) | `CrawlJobResponse` (`202` / `200`) | Запуск фонового задания; при активном задании возвращает текущее (ВИ-03, ФТ-03). |
-| `admin_jobs.py` | `GET /api/v1/admin/sites/{site_id}/jobs` | Bearer JWT | `site_id` (path) | `list[CrawlJobResponse]` | История заданий индексации выбранного сайта. |
-| `admin_jobs.py` | `GET /api/v1/admin/jobs/{job_id}` | Bearer JWT | `job_id` (path) | `CrawlJobResponse` | Текущий статус и счётчики обработки задания (ВИ-04, ФТ-04). |
-| `admin_jobs.py` | `GET /api/v1/admin/jobs/{job_id}/errors` | Bearer JWT | `job_id` (path) | `list[CrawlJobErrorResponse]` | Журнал ошибок обработки URL в задании (ФТ-04, НТ-04). |
-| `admin_jobs.py` | `POST /api/v1/admin/jobs/{job_id}/cancel` | Bearer JWT | `job_id` (path) | `CrawlJobResponse` | Принудительная отмена активного задания. |
+| `auth.py` | `POST /api/v1/admin/auth/login` | Публичный | `LoginRequest` (`username`, `password`) | `TokenResponse` (JWT + `role`) | Аутентификация администратора или пользователя сайтов (ФТ-18, НТ-02). |
+| `auth.py` | `GET /api/v1/admin/auth/me` | Bearer JWT | — | `AdminProfileResponse` (`role`, `allowed_site_ids`) | Профиль текущего пользователя, его роль и перечень доступных сайтов. |
+| `auth.py` | `POST /api/v1/admin/auth/change-password` | Bearer JWT | `ChangePasswordRequest` | `204 No Content` | Смена собственного пароля текущим пользователем панели. |
+| `admin_users.py` | `GET /api/v1/admin/users` | Bearer JWT (`admin`) | — | `list[UserResponse]` | Список всех пользователей панели с ролями и назначенными сайтами (RBAC). |
+| `admin_users.py` | `POST /api/v1/admin/users` | Bearer JWT (`admin`) | `UserCreateRequest` (`username`, `password`, `role`, `site_ids`) | `UserResponse` (`201`) | Создание пользователя подведомственной организации с указанием доступных ему сайтов. |
+| `admin_users.py` | `PATCH /api/v1/admin/users/{user_id}` | Bearer JWT (`admin`) | `UserUpdateRequest` | `UserResponse` | Изменение профиля, роли, статуса активности, пароля и набора доступных сайтов (с защитой последнего администратора). |
+| `admin_users.py` | `DELETE /api/v1/admin/users/{user_id}` | Bearer JWT (`admin`) | `user_id` (path) | `204 No Content` | Удаление пользователя (с запретом удаления самого себя и последнего администратора). |
+| `admin_sites.py` | `GET /api/v1/admin/sites` | Bearer JWT (`admin`/`user`) | — | `list[SiteResponse]` | Список сайтов (администратору — все; обычному пользователю — только назначенные). |
+| `admin_sites.py` | `POST /api/v1/admin/sites` | Bearer JWT (`admin`) | `SiteCreateRequest` | `SiteResponse` (`201`) | Регистрация сайта, создание виджета и индекса OpenSearch (ВИ-01, ФТ-01; только администратор). |
+| `admin_sites.py` | `GET /api/v1/admin/sites/{site_id}` | Bearer JWT + доступ к сайту | `site_id` (path) | `SiteResponse` | Детальная карточка настроек сайта (проверка `ensure_site_access`). |
+| `admin_sites.py` | `PATCH /api/v1/admin/sites/{site_id}` | Bearer JWT + доступ к сайту | `SiteUpdateRequest` | `SiteResponse` | Обновление границ обхода, глубины и исключений (ФТ-01). |
+| `admin_sites.py` | `DELETE /api/v1/admin/sites/{site_id}` | Bearer JWT (`admin`) | `site_id` (path) | `204 No Content` | Удаление сайта, виджета, истории заданий и индекса OpenSearch (только администратор). |
+| `admin_sites.py` | `GET /api/v1/admin/sites/{site_id}/widget` | Bearer JWT + доступ к сайту | `site_id` (path) | `WidgetConfigResponse` | Чтение конфигурации чат-виджета (ФТ-02). |
+| `admin_sites.py` | `PATCH /api/v1/admin/sites/{site_id}/widget` | Bearer JWT + доступ к сайту | `WidgetConfigUpdateRequest` | `WidgetConfigResponse` | Настройка заголовка, цвета, приветствия и статуса виджета (ВИ-02). |
+| `admin_sites.py` | `GET /api/v1/admin/sites/{site_id}/widget/embed-code` | Bearer JWT + доступ к сайту | `site_id` (path) | `EmbedCodeResponse` | Генерация готового `<script>`-кода встраивания (ФТ-02). |
+| `admin_jobs.py` | `POST /api/v1/admin/sites/{site_id}/jobs` | Bearer JWT + доступ к сайту | `JobCreateRequest` (`initial` \| `reindex`) | `CrawlJobResponse` (`202` / `200`) | Запуск фонового задания; при активном задании возвращает текущее (ВИ-03, ФТ-03). |
+| `admin_jobs.py` | `GET /api/v1/admin/sites/{site_id}/jobs` | Bearer JWT + доступ к сайту | `site_id` (path) | `list[CrawlJobResponse]` | История заданий индексации выбранного сайта. |
+| `admin_jobs.py` | `GET /api/v1/admin/jobs/{job_id}` | Bearer JWT + доступ к сайту | `job_id` (path) | `CrawlJobResponse` | Текущий статус и счётчики обработки задания (ВИ-04, ФТ-04). |
+| `admin_jobs.py` | `GET /api/v1/admin/jobs/{job_id}/errors` | Bearer JWT + доступ к сайту | `job_id` (path) | `list[CrawlJobErrorResponse]` | Журнал ошибок обработки URL в задании (ФТ-04, НТ-04). |
+| `admin_jobs.py` | `POST /api/v1/admin/jobs/{job_id}/cancel` | Bearer JWT + доступ к сайту | `job_id` (path) | `CrawlJobResponse` | Принудительная отмена активного задания. |
 | `widget.py` | `GET /api/v1/widget/{public_key}/config` | Ключ виджета | `public_key` (path) | `PublicWidgetConfigResponse` | Публичные параметры оформления виджета; `404`/`403` при отключении (ВИ-02). |
 | `widget.py` | `POST /api/v1/widget/{public_key}/chat` | Ключ виджета | `ChatMessageRequest` (`session_id`, `message`) | `ChatMessageResponse` | Диалог и гибридный поиск строго в индексе сайта (ВИ-05, ВИ-06, ФТ-12..ФТ-17). |
 | `widget.py` | `DELETE /api/v1/widget/{public_key}/sessions/{session_id}` | Ключ виджета | `public_key`, `session_id` | `204 No Content` | Сброс контекста диалоговой сессии в Redis (ФТ-15). |
@@ -151,14 +156,15 @@ sequenceDiagram
 | `VllmGemmaDialogAgent` | `llm_agent.py` | Класс | Клиент локального vLLM (Gemma 4, OpenAI-совместимый JSON-режим) со строгим системным промптом против генерации фактов и prompt-injection. | ФТ-14, ФТ-16, НТ-01 |
 | `RuleBasedDialogAgent` | `llm_agent.py` | Класс | Детерминированный резервный маршрутизатор (защита от инъекций, уточнение неоднозначных запросов, склейка контекста) для автономной работы и тестирования без GPU. | ФТ-14, НТ-03 |
 | `SessionStore` / `RedisSessionStore` / `InMemorySessionStore` | `sessions.py` | Протокол / Классы | Хранение контекста диалога (`DialogSessionState`) по ключу `sis:session:{site_id}:{session_id}` с TTL и изоляцией между сайтами. | ФТ-15, НТ-02 |
-| `PasswordHasher` / `JwtTokenService` / `get_current_admin` | `security.py` | Классы / Зависимость | Хэширование паролей (`PBKDF2-HMAC-SHA256`), выпуск и проверка Bearer JWT. | ФТ-18, НТ-02 |
-| `AdminUserRepository`, `SiteRepository`, `WidgetRepository`, `JobRepository` | `repositories.py` | Репозитории | Доступ к PostgreSQL; `JobRepository.create_job()` использует транзакционную блокировку `FOR UPDATE`, гарантируя не более 1 активного задания на сайт. | ФТ-01..ФТ-04 |
+| `PasswordHasher` / `JwtTokenService` / `get_current_admin` / `require_superuser` / `ensure_site_access` | `security.py` | Классы / Зависимости | Хэширование паролей (`PBKDF2-HMAC-SHA256`), выпуск и проверка Bearer JWT с ролью, контроль прав администратора (`require_superuser`) и проверка доступа обычного пользователя к конкретному сайту (`ensure_site_access`). | ФТ-18, НТ-02 |
+| `AdminUserRepository`, `SiteRepository`, `WidgetRepository`, `JobRepository` | `repositories.py` | Репозитории | Доступ к PostgreSQL: управление пользователями и их матрицей сайтов (`user_site_access`), фильтрация сайтов по правам пользователя; `JobRepository.create_job()` использует блокировку `FOR UPDATE` (не более 1 активного задания на сайт). | ФТ-01..ФТ-04, НТ-02 |
 
 #### Таблица 2.3 — Схема постоянного хранилища PostgreSQL (`libs/common/site_search_common/models.py`)
 
 | ORM-модель (таблица БД) | Ключевые столбцы | Связи и ограничения | Назначение |
 | --- | --- | --- | --- |
-| `AdminUser` (`admin_users`) | `id`, `username` (UNIQUE), `password_hash`, `full_name`, `is_active`, `created_at` | — | Учётные записи администраторов панели (ФТ-18). |
+| `AdminUser` (`admin_users`) | `id`, `username` (UNIQUE), `password_hash`, `full_name`, `role` (`admin` \| `user`), `is_active`, `created_at` | `1:N` с `UserSiteAccess` | Учётные записи администраторов вышестоящей организации и операторов сайтов (ФТ-18, НТ-02). |
+| `UserSiteAccess` (`user_site_access`) | `user_id` (FK, PK), `site_id` (FK, PK), `granted_at` | `CASCADE` при удалении пользователя или сайта | Матрица назначения доступных сайтов обычным пользователям панели (RBAC). |
 | `Site` (`sites`) | `id`, `name`, `start_url`, `allowed_hosts` (JSON), `max_depth`, `max_pages`, `exclude_patterns` (JSON), `respect_robots_txt`, `use_sitemap`, `max_file_size_mb`, `index_name` (UNIQUE), `is_active` | `1:1` с `WidgetConfig`, `1:N` с `CrawlJob` и `IndexedSource` | Конфигурация подключённого веб-сайта и привязка изолированного индекса (ФТ-01, НТ-02). |
 | `WidgetConfig` (`widgets`) | `id`, `site_id` (FK, UNIQUE), `public_key` (UNIQUE), `title`, `accent_color`, `welcome_message`, `placeholder_text`, `is_enabled` | `CASCADE` при удалении сайта | Привязка и оформление встраиваемого чат-виджета (ФТ-02). |
 | `CrawlJob` (`crawl_jobs`) | `id`, `site_id` (FK), `trigger_type`, `status`, `pages_crawled`, `pages_indexed`, `pages_skipped_listing`, `documents_discovered`, `documents_indexed`, `ocr_pages_processed`, `chunks_indexed`, `sources_removed`, `errors_count`, `started_at`, `finished_at` | Индекс `(site_id, status)`, `1:N` с `CrawlJobError` | Состояние, прогресс и статистика фоновой индексации (ФТ-03, ФТ-04, НТ-04). |
@@ -178,10 +184,12 @@ sequenceDiagram
 ```mermaid
 flowchart LR
     subgraph ADMIN["Административная панель (/admin/)"]
-        L["Экран 1: Авторизация"] -->|JWT получен| D["Экран 2: Реестр сайтов + KPI"]
-        D -->|"+ Подключить сайт"| M["Модальная форма регистрации сайта (ВИ-01)"]
+        L["Экран 1: Авторизация"] -->|JWT + роль| D["Экран 2: Реестр сайтов + KPI"]
+        D -->|"+ Подключить сайт (admin)"| M["Модальная форма регистрации сайта (ВИ-01)"]
         M -->|Сохранено| SD["Экран 3: Карточка сайта"]
         D -->|Выбор сайта| SD
+        D -->|"Профиль и пользователи"| PROF["Экран 4: Профиль и пользователи (RBAC)"]
+        PROF -->|"+ Создать / Настроить (admin)"| UMOD["Модальная форма пользователя + чекбоксы сайтов"]
         SD --> T1["Вкладка 3.1: Настройки обхода (ФТ-01)"]
         SD --> T2["Вкладка 3.2: Виджет и встраивание (ВИ-02)"]
         SD --> T3["Вкладка 3.3: Индексация и журнал (ВИ-03, ВИ-04)"]
@@ -212,6 +220,8 @@ flowchart LR
 | **Экран 3.1. Вкладка «Настройки обхода»** (`#tab-settings`) | Редактирование всех параметров сайта, чекбоксы `robots.txt`, `sitemap.xml`, флаг активности, лимит размера вложения (МБ), кнопка «Удалить сайт». | Подтверждение удаления сайта, toast-уведомление о сохранении. | `PATCH /api/v1/admin/sites/{id}`, `DELETE /api/v1/admin/sites/{id}` | ВИ-01, ФТ-01 |
 | **Экран 3.2. Вкладка «Виджет и встраивание»** (`#tab-widget`) | Поля заголовка, цвета (`color` picker + HEX), приветствия, placeholder, переключатель активности; **живой предпросмотр окна чата**; блок готового `<script>`-кода с кнопкой «Копировать код» и ссылкой «Открыть живой стенд». | Проверка HEX-формата `#RRGGBB`, моментальное обновление предпросмотра при вводе. | `GET/PATCH /api/v1/admin/sites/{id}/widget`, `GET .../embed-code` | ВИ-02, ФТ-02 |
 | **Экран 3.3. Вкладка «Индексация и журнал заданий»** (`#tab-jobs`) | Кнопки «Первичная индексация» и «Повторная индексация»; баннер активного задания со счётчиками и кнопкой «Отменить»; таблица истории заданий; раскрываемая таблица ошибок задания (этап, код, URL, причина). | Автоопрос активного задания каждые 2 с с живым обновлением счётчиков; автоматический сброс панели ошибок (`resetJobErrorsPanel()`) при переключении сайта, вкладок или создании нового сайта. | `POST/GET .../jobs`, `GET /api/v1/admin/jobs/{id}[/errors]`, `POST .../cancel` | ВИ-03, ВИ-04, ФТ-03, ФТ-04 |
+| **Экран 4. Профиль и управление пользователями** (`#view-profile`) | Карточка текущего профиля (логин, ФИО, бейдж роли, список доступных сайтов); форма смены собственного пароля; таблица пользователей (только для `admin`: логин, ФИО, роль, статус, бейджи назначенных сайтов, действия). | Для роли `user` скрываются кнопки создания/удаления сайтов и таблица пользователей; смена пароля валидирует длину (`>= 6` символов) и совпадение текущего пароля. | `GET /api/v1/admin/auth/me`, `POST .../change-password`, `GET/DELETE /api/v1/admin/users` | ФТ-18, НТ-02 |
+| **Модальная форма «Создание / настройка пользователя»** (`#user-modal`) | Логин, ФИО/организация, пароль (опционален при редактировании), выбор роли (`user` / `admin`), флаг активности, **список чекбоксов «Доступные сайты»**. | При выборе роли `admin` блок чекбоксов скрывается (полный доступ ко всем сайтам); защита от самоблокировки и понижения последнего администратора. | `POST /api/v1/admin/users`, `PATCH /api/v1/admin/users/{id}` | ФТ-18, НТ-02 |
 
 ### 3.3 Структура и программные единицы чат-виджета
 
@@ -242,6 +252,10 @@ flowchart LR
 
 ![Макет вкладок виджета и индексации](./mockups/mockup_admin_widget_jobs.png)
 
+#### Рисунок 3.4 — Макет профиля администратора и управления пользователями с назначением доступных сайтов (RBAC)
+
+![Макет профиля и управления пользователями](./mockups/mockup_admin_users_profile.png)
+
 ---
 
 ## 4. Программные единицы конвейера индексации, векторизации и поиска (Задания 6 и 7)
@@ -265,11 +279,11 @@ flowchart LR
 
 ## 5. Проверка готовности прототипа (соответствие разделу 6 Спецификации)
 
-Проведена автоматизированная проверка сборки (`pytest -v` — **16 / 16 PASSED**) на локальном тестовом стенде (`demo-site/`) и контрольная индексация реального государственного портала `https://ashauszn.gov74.ru/` (270 страниц, 184 вложенных документа, 5 242 фрагмента):
+Проведена автоматизированная проверка сборки (`pytest -v` — **17 / 17 PASSED**) на локальном тестовом стенде (`demo-site/`) и контрольная индексация реального государственного портала `https://ashauszn.gov74.ru/` (270 страниц, 184 вложенных документа, 5 242 фрагмента):
 
 | Набор тестов (`tests/`) | Проверяемые требования | Результат |
 | --- | --- | --- |
 | `test_doc_extractor.py` (5 тестов) | ФТ-07, ФТ-08, НТ-03 (PDF текст + страницы, PDF скан -> CPU OCR `rus+eng`, DOCX с таблицами, ODT, RTF, лимит размера, битый PDF, неподдерживаемый формат) | **5 / 5 PASSED** |
 | `test_pipeline.py` (5 тестов) | ФТ-05, ФТ-06, ФТ-09, ФТ-11 (нормализация URL и отсечение `?easy=true`, `<base href>`, валидатор хостов/масок, отсев перечней без `<main>`, чанкинг с перекрытием, полный обход `demo-site`, фиксация `broken_archive.pdf` в журнале ошибок, повторная индексация) | **5 / 5 PASSED** |
 | `test_hybrid_search_and_filter.py` (4 теста) | ФТ-12, ФТ-13, ФТ-16, НТ-06 (русская морфология BM25, семантический поиск «появление малыша», устойчивость к опечатке «корупция», блокировка вымышленных ID и чужих доменов в `ResponsePostFilter`, приоритет HTML-страниц над PDF, очистка параметров версии для слабовидящих и дедупликация ссылок, группировка страниц PDF) | **4 / 4 PASSED** |
-| `test_api_e2e.py` (2 теста) | БТ-01..БТ-04, ВИ-01..ВИ-07, ФТ-01..ФТ-18, НТ-02 (сервис эмбеддингов, JWT-защита, регистрация 2 сайтов, настройка виджета и код встраивания, фоновая индексация и журнал ошибок, диалог с уточнением, защита от prompt-injection, пустая выдача, изоляция индексов 2 сайтов) | **2 / 2 PASSED** |
+| `test_api_e2e.py` (3 теста) | БТ-01..БТ-04, ВИ-01..ВИ-07, ФТ-01..ФТ-18, НТ-02 (сервис эмбеддингов, JWT-защита, регистрация 2 сайтов, виджет и код встраивания, фоновая индексация и журнал ошибок, диалог с уточнением, защита от prompt-injection, изоляция 2 сайтов, ролевая модель RBAC с созданием пользователей и разграничением доступа по сайтам, смена пароля) | **3 / 3 PASSED** |

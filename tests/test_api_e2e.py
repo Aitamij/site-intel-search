@@ -220,3 +220,143 @@ def test_end_to_end_admin_indexing_widget_dialog_and_isolation(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_rbac_user_management_and_site_isolation(tmp_path: Path):
+    """Проверка ролевой модели (RBAC) для развёртывания в вышестоящей организации."""
+    settings = AppSettings(
+        database_url=f"sqlite:///{tmp_path / 'rbac.db'}",
+        redis_url="memory://",
+        opensearch_url="memory://",
+        embedder_url="local://hashing",
+        embedding_dim=256,
+        llm_fallback_mode=True,
+    )
+    app = create_app(settings=settings, run_inline_jobs=False)
+    client = TestClient(app)
+
+    # 1. Вход администратора вышестоящей организации
+    admin_login = client.post(
+        "/api/v1/admin/auth/login",
+        json={"username": "admin", "password": "admin123"},
+    )
+    assert admin_login.status_code == 200
+    assert admin_login.json()["role"] == "admin"
+    admin_headers = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+
+    # 2. Администратор создаёт 2 сайта и задание по Сайту 2
+    s1 = client.post(
+        "/api/v1/admin/sites",
+        headers=admin_headers,
+        json={"name": "УСЗН Аша", "start_url": "https://ashauszn.gov74.ru/"},
+    ).json()
+    s2 = client.post(
+        "/api/v1/admin/sites",
+        headers=admin_headers,
+        json={"name": "Минцифры региона", "start_url": "https://digital.gov74.ru/"},
+    ).json()
+    s2_job = client.post(
+        f"/api/v1/admin/sites/{s2['id']}/jobs",
+        headers=admin_headers,
+        json={"trigger_type": "initial"},
+    ).json()
+
+    # 3. Администратор создаёт обычного пользователя с доступом ТОЛЬКО к Сайту 1
+    user_resp = client.post(
+        "/api/v1/admin/users",
+        headers=admin_headers,
+        json={
+            "username": "operator_uszn",
+            "password": "secretpassword1",
+            "full_name": "Оператор УСЗН",
+            "role": "user",
+            "site_ids": [s1["id"]],
+        },
+    )
+    assert user_resp.status_code == 201
+    created_user = user_resp.json()
+    assert created_user["role"] == "user"
+    assert created_user["site_ids"] == [s1["id"]]
+
+    # 4. Вход обычного пользователя и проверка ограничений доступа
+    op_login = client.post(
+        "/api/v1/admin/auth/login",
+        json={"username": "operator_uszn", "password": "secretpassword1"},
+    )
+    assert op_login.status_code == 200
+    assert op_login.json()["role"] == "user"
+    op_headers = {"Authorization": f"Bearer {op_login.json()['access_token']}"}
+
+    # Видит в списке только свой сайт
+    op_sites = client.get("/api/v1/admin/sites", headers=op_headers).json()
+    assert [s["id"] for s in op_sites] == [s1["id"]]
+
+    # Разрешённые операции по своему сайту
+    assert client.get(f"/api/v1/admin/sites/{s1['id']}", headers=op_headers).status_code == 200
+    assert client.patch(
+        f"/api/v1/admin/sites/{s1['id']}/widget",
+        headers=op_headers,
+        json={"title": "Поиск УСЗН"},
+    ).status_code == 200
+    assert client.post(
+        f"/api/v1/admin/sites/{s1['id']}/jobs",
+        headers=op_headers,
+        json={"trigger_type": "initial"},
+    ).status_code == 202
+
+    # Запрещённые операции (чужой сайт, создание/удаление сайтов, управление пользователями)
+    assert client.get(f"/api/v1/admin/sites/{s2['id']}", headers=op_headers).status_code == 403
+    assert client.patch(
+        f"/api/v1/admin/sites/{s2['id']}/widget",
+        headers=op_headers,
+        json={"title": "Взлом"},
+    ).status_code == 403
+    assert client.post(
+        f"/api/v1/admin/sites/{s2['id']}/jobs",
+        headers=op_headers,
+        json={"trigger_type": "initial"},
+    ).status_code == 403
+    assert client.get(f"/api/v1/admin/jobs/{s2_job['id']}", headers=op_headers).status_code == 403
+    assert client.post(
+        "/api/v1/admin/sites",
+        headers=op_headers,
+        json={"name": "Несанкционированный сайт", "start_url": "https://other.gov74.ru/"},
+    ).status_code == 403
+    assert client.delete(f"/api/v1/admin/sites/{s1['id']}", headers=op_headers).status_code == 403
+    assert client.get("/api/v1/admin/users", headers=op_headers).status_code == 403
+
+    # 5. Администратор расширяет доступ пользователя на оба сайта
+    upd = client.patch(
+        f"/api/v1/admin/users/{created_user['id']}",
+        headers=admin_headers,
+        json={"site_ids": [s1["id"], s2["id"]]},
+    )
+    assert upd.status_code == 200
+    assert set(upd.json()["site_ids"]) == {s1["id"], s2["id"]}
+    assert len(client.get("/api/v1/admin/sites", headers=op_headers).json()) == 2
+
+    # 6. Смена собственного пароля пользователем
+    pwd_resp = client.post(
+        "/api/v1/admin/auth/change-password",
+        headers=op_headers,
+        json={"current_password": "secretpassword1", "new_password": "newpassword2"},
+    )
+    assert pwd_resp.status_code == 204
+    assert client.post(
+        "/api/v1/admin/auth/login",
+        json={"username": "operator_uszn", "password": "secretpassword1"},
+    ).status_code == 401
+    assert client.post(
+        "/api/v1/admin/auth/login",
+        json={"username": "operator_uszn", "password": "newpassword2"},
+    ).status_code == 200
+
+    # 7. Защита последнего администратора и удаление обычного пользователя
+    admin_me = client.get("/api/v1/admin/auth/me", headers=admin_headers).json()
+    assert client.delete(f"/api/v1/admin/users/{admin_me['id']}", headers=admin_headers).status_code == 400
+    assert client.patch(
+        f"/api/v1/admin/users/{admin_me['id']}",
+        headers=admin_headers,
+        json={"role": "user"},
+    ).status_code == 400
+    assert client.delete(f"/api/v1/admin/users/{created_user['id']}", headers=admin_headers).status_code == 204

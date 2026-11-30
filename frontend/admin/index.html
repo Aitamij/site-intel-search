@@ -36,9 +36,12 @@
         <div class="logo-sub">Панель администратора v0.2</div>
       </div>
 
-      <nav class="sidebar-nav">
+      <nav class="sidebar-nav stack-sm">
         <button id="nav-dashboard" class="nav-item active" type="button">
           Все подключённые сайты
+        </button>
+        <button id="nav-profile" class="nav-item" type="button">
+          Профиль и пользователи
         </button>
       </nav>
 
@@ -284,7 +287,126 @@
           </div>
         </div>
       </section>
+
+      <!-- Экран 4: Профиль администратора и управление пользователями (RBAC) -->
+      <section id="view-profile" class="view hidden">
+        <div class="view-header">
+          <div>
+            <h1 id="profile-view-title">Профиль и управление пользователями</h1>
+            <p class="muted" id="profile-view-subtitle">
+              Разграничение доступа пользователей к сайтам при развёртывании в вышестоящей организации.
+            </p>
+          </div>
+          <button id="btn-open-create-user" class="btn btn-primary hidden" type="button">
+            + Создать пользователя
+          </button>
+        </div>
+
+        <div class="two-col" style="margin-bottom: 18px;">
+          <div class="panel stack-sm">
+            <h2>Текущий профиль</h2>
+            <div class="profile-info-grid">
+              <div><span class="muted small">Имя пользователя</span><div id="profile-username"><strong>—</strong></div></div>
+              <div><span class="muted small">ФИО</span><div id="profile-fullname"><strong>—</strong></div></div>
+              <div><span class="muted small">Роль</span><div id="profile-role-badge"></div></div>
+              <div><span class="muted small">Доступ к сайтам</span><div id="profile-sites-summary"></div></div>
+            </div>
+          </div>
+
+          <form id="change-password-form" class="panel stack-sm">
+            <h2>Смена собственного пароля</h2>
+            <div class="field">
+              <label for="pwd-current">Текущий пароль</label>
+              <input id="pwd-current" type="password" required autocomplete="current-password" />
+            </div>
+            <div class="field">
+              <label for="pwd-new">Новый пароль (не менее 6 символов)</label>
+              <input id="pwd-new" type="password" minlength="6" required autocomplete="new-password" />
+            </div>
+            <div id="pwd-error" class="alert alert-danger hidden"></div>
+            <div class="panel-actions">
+              <button type="submit" class="btn btn-secondary">Обновить пароль</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="users-management-panel" class="panel stack-sm hidden">
+          <div class="panel-header">
+            <div>
+              <h2>Пользователи панели управления</h2>
+              <p class="muted small">Обычные пользователи видят и настраивают только явно назначенные им сайты.</p>
+            </div>
+            <button id="btn-refresh-users" class="btn btn-secondary btn-sm" type="button">Обновить</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Логин</th>
+                  <th>ФИО</th>
+                  <th>Роль</th>
+                  <th>Статус</th>
+                  <th>Доступные сайты</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="users-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
+  </div>
+
+  <!-- Модальное окно создания/редактирования пользователя -->
+  <div id="user-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="user-modal-title">Новый пользователь</h2>
+        <button id="btn-close-user-modal" class="btn btn-ghost btn-sm" type="button">✕</button>
+      </div>
+      <form id="user-form" class="stack-md">
+        <input id="user-edit-id" type="hidden" />
+        <div class="form-grid">
+          <div class="field">
+            <label for="user-username">Логин *</label>
+            <input id="user-username" type="text" required minlength="2" placeholder="operator_uszn" />
+          </div>
+          <div class="field">
+            <label for="user-fullname">ФИО / организация</label>
+            <input id="user-fullname" type="text" placeholder="Иванов И.И. (УСЗН)" />
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="user-password" id="user-password-label">Пароль *</label>
+            <input id="user-password" type="password" minlength="6" placeholder="Минимум 6 символов" />
+          </div>
+          <div class="field">
+            <label for="user-role">Роль</label>
+            <select id="user-role">
+              <option value="user">Пользователь (оператор сайтов)</option>
+              <option value="admin">Администратор (полный доступ)</option>
+            </select>
+          </div>
+        </div>
+        <label class="check-row">
+          <input id="user-active" type="checkbox" checked /> Учётная запись активна
+        </label>
+        <div id="user-sites-section" class="field">
+          <label>Доступные сайты</label>
+          <div id="user-sites-checklist" class="sites-checklist"></div>
+        </div>
+        <div id="user-admin-note" class="muted small hidden">
+          Роль «Администратор» автоматически даёт доступ ко всем подключённым сайтам и управлению пользователями.
+        </div>
+        <div id="user-form-error" class="alert alert-danger hidden"></div>
+        <div class="modal-footer">
+          <button id="btn-cancel-user-modal" class="btn btn-secondary" type="button">Отмена</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-user">Сохранить</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- Модальное окно создания сайта (ВИ-01) -->

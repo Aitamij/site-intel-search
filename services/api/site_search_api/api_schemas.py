@@ -9,10 +9,10 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from site_search_common.schemas import DocumentFormat, JobStatus, JobTriggerType
+from site_search_common.schemas import DocumentFormat, JobStatus, JobTriggerType, UserRole
 
 
-# --- Аутентификация администратора ---
+# --- Аутентификация и управление пользователями (RBAC) ---
 
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=2, max_length=100)
@@ -25,6 +25,7 @@ class TokenResponse(BaseModel):
     expires_in_minutes: int
     username: str
     full_name: str
+    role: UserRole
 
 
 class AdminProfileResponse(BaseModel):
@@ -33,7 +34,48 @@ class AdminProfileResponse(BaseModel):
     id: str
     username: str
     full_name: str
+    role: UserRole
     is_active: bool
+    allowed_site_ids: list[str] = Field(default_factory=list)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=4, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class AssignedSiteSummary(BaseModel):
+    id: str
+    name: str
+    start_url: str
+
+
+class UserCreateRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=100)
+    password: str = Field(..., min_length=6, max_length=128)
+    full_name: str = Field(default="", max_length=200)
+    role: UserRole = Field(default=UserRole.USER)
+    is_active: bool = Field(default=True)
+    site_ids: list[str] = Field(default_factory=list)
+
+
+class UserUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, max_length=200)
+    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
+    role: Optional[UserRole] = None
+    is_active: Optional[bool] = None
+    site_ids: Optional[list[str]] = None
+
+
+class UserResponse(BaseModel):
+    id: str
+    username: str
+    full_name: str
+    role: UserRole
+    is_active: bool
+    created_at: datetime
+    site_ids: list[str] = Field(default_factory=list)
+    sites: list[AssignedSiteSummary] = Field(default_factory=list)
 
 
 # --- Сайты и настройки обхода (ФТ-01) ---

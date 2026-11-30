@@ -8,6 +8,7 @@ from .models import (
     CrawlJobError,
     IndexedSource,
     Site,
+    UserSiteAccess,
     WidgetConfig,
 )
 from .schemas import (
@@ -17,6 +18,7 @@ from .schemas import (
     JobTriggerType,
     SearchHit,
     SourceGroup,
+    UserRole,
 )
 from .url_utils import HostValidator, UrlNormalizer
 
@@ -36,6 +38,8 @@ __all__ = [
     "Site",
     "SourceGroup",
     "UrlNormalizer",
+    "UserRole",
+    "UserSiteAccess",
     "WidgetConfig",
     "create_engine_and_session",
     "get_settings",

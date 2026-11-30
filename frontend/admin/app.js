@@ -19,10 +19,22 @@
     token: localStorage.getItem(TOKEN_KEY) || "",
     admin: null,
     sites: [],
+    users: [],
     selectedSiteId: null,
     activeTab: "settings",
     jobsPollTimer: null,
   };
+
+  function isSuperAdmin() {
+    return Boolean(state.admin && state.admin.role === "admin");
+  }
+
+  function roleBadge(role) {
+    if (role === "admin") {
+      return '<span class="status-pill role-admin">Администратор</span>';
+    }
+    return '<span class="status-pill role-user">Пользователь</span>';
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -104,6 +116,16 @@
     $("login-screen").classList.remove("hidden");
   }
 
+  function applyRolePermissions() {
+    const adminMode = isSuperAdmin();
+    $("btn-open-create-site").classList.toggle("hidden", !adminMode);
+    $("btn-dashboard-add").classList.toggle("hidden", !adminMode);
+    $("btn-delete-site").classList.toggle("hidden", !adminMode);
+    $("nav-profile").textContent = adminMode ? "Профиль и пользователи" : "Мой профиль";
+    $("btn-open-create-user").classList.toggle("hidden", !adminMode);
+    $("users-management-panel").classList.toggle("hidden", !adminMode);
+  }
+
   async function bootstrapSession() {
     if (!state.token) {
       $("login-screen").classList.remove("hidden");
@@ -111,7 +133,9 @@
     }
     try {
       state.admin = await apiFetch("/api/v1/admin/auth/me");
-      $("admin-name").textContent = state.admin.full_name || state.admin.username;
+      const roleLabel = state.admin.role === "admin" ? "Администратор" : "Пользователь";
+      $("admin-name").textContent = `${state.admin.full_name || state.admin.username} (${roleLabel})`;
+      applyRolePermissions();
       $("login-screen").classList.add("hidden");
       $("app-shell").classList.remove("hidden");
       await Promise.all([refreshHealth(), refreshSites()]);
@@ -171,8 +195,10 @@
     resetJobErrorsPanel();
     state.selectedSiteId = null;
     $("nav-dashboard").classList.add("active");
+    $("nav-profile").classList.remove("active");
     renderSidebarSites();
     $("view-site-detail").classList.add("hidden");
+    $("view-profile").classList.add("hidden");
     $("view-dashboard").classList.remove("hidden");
 
     const totalChunks = state.sites.reduce((acc, s) => acc + (s.indexed_chunks_count || 0), 0);
@@ -242,8 +268,10 @@
       '<tr><td colspan="8" class="muted">Загрузка журнала заданий...</td></tr>';
     state.selectedSiteId = siteId;
     $("nav-dashboard").classList.remove("active");
+    $("nav-profile").classList.remove("active");
     renderSidebarSites();
     $("view-dashboard").classList.add("hidden");
+    $("view-profile").classList.add("hidden");
     $("view-site-detail").classList.remove("hidden");
 
     const site = await apiFetch(`/api/v1/admin/sites/${encodeURIComponent(siteId)}`);
@@ -620,6 +648,246 @@
   $("btn-close-errors").addEventListener("click", () =>
     $("job-errors-panel").classList.add("hidden")
   );
+
+  // --- Профиль администратора и управление пользователями (RBAC) ---
+
+  async function openProfileView() {
+    stopPolling();
+    resetJobErrorsPanel();
+    state.selectedSiteId = null;
+    $("nav-dashboard").classList.remove("active");
+    $("nav-profile").classList.add("active");
+    renderSidebarSites();
+    $("view-dashboard").classList.add("hidden");
+    $("view-site-detail").classList.add("hidden");
+    $("view-profile").classList.remove("hidden");
+
+    const adminMode = isSuperAdmin();
+    $("profile-view-title").textContent = adminMode
+      ? "Профиль и управление пользователями"
+      : "Мой профиль";
+    $("profile-username").innerHTML = `<strong>${escapeHtml(state.admin.username)}</strong>`;
+    $("profile-fullname").innerHTML = `<strong>${escapeHtml(state.admin.full_name || "—")}</strong>`;
+    $("profile-role-badge").innerHTML = roleBadge(state.admin.role);
+
+    if (adminMode) {
+      $("profile-sites-summary").innerHTML =
+        '<span class="site-chip">Все подключённые сайты</span>';
+      await Promise.all([refreshSites(), loadUsersTable()]);
+    } else {
+      await refreshSites();
+      if (!state.sites.length) {
+        $("profile-sites-summary").innerHTML = '<span class="muted small">Сайты ещё не назначены</span>';
+      } else {
+        $("profile-sites-summary").innerHTML = `<div class="site-chip-list">${state.sites
+          .map((s) => `<span class="site-chip">${escapeHtml(s.name)}</span>`)
+          .join("")}</div>`;
+      }
+    }
+  }
+
+  async function loadUsersTable() {
+    if (!isSuperAdmin()) return;
+    state.users = await apiFetch("/api/v1/admin/users");
+    const tbody = $("users-table-body");
+    if (!state.users.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">Пользователи отсутствуют.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = state.users
+      .map((u) => {
+        const sitesHtml =
+          u.role === "admin"
+            ? '<span class="site-chip">Все сайты</span>'
+            : u.sites && u.sites.length
+            ? `<div class="site-chip-list">${u.sites
+                .map((s) => `<span class="site-chip">${escapeHtml(s.name)}</span>`)
+                .join("")}</div>`
+            : '<span class="muted small">Не назначены</span>';
+        const statusHtml = u.is_active
+          ? '<span class="status-pill status-completed">Активен</span>'
+          : '<span class="status-pill status-failed">Отключён</span>';
+        const isSelf = state.admin && u.id === state.admin.id;
+        return `
+          <tr>
+            <td><strong>${escapeHtml(u.username)}</strong>${isSelf ? ' <span class="muted small">(вы)</span>' : ""}</td>
+            <td>${escapeHtml(u.full_name)}</td>
+            <td>${roleBadge(u.role)}</td>
+            <td>${statusHtml}</td>
+            <td>${sitesHtml}</td>
+            <td>
+              <div class="btn-row">
+                <button class="btn btn-secondary btn-sm" data-edit-user="${escapeHtml(u.id)}">Настроить</button>
+                ${
+                  isSelf
+                    ? ""
+                    : `<button class="btn btn-danger-outline btn-sm" data-delete-user="${escapeHtml(u.id)}">Удалить</button>`
+                }
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    tbody.querySelectorAll("[data-edit-user]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const user = state.users.find((u) => u.id === btn.dataset.editUser);
+        if (user) openUserModal(user);
+      });
+    });
+    tbody.querySelectorAll("[data-delete-user]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const user = state.users.find((u) => u.id === btn.dataset.deleteUser);
+        if (!user) return;
+        if (!window.confirm(`Удалить пользователя «${user.username}»?`)) return;
+        try {
+          await apiFetch(`/api/v1/admin/users/${encodeURIComponent(user.id)}`, {
+            method: "DELETE",
+          });
+          showToast(`Пользователь «${user.username}» удалён.`);
+          await loadUsersTable();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+  }
+
+  function syncUserRoleFields() {
+    const isAdminRole = $("user-role").value === "admin";
+    $("user-sites-section").classList.toggle("hidden", isAdminRole);
+    $("user-admin-note").classList.toggle("hidden", !isAdminRole);
+  }
+
+  function renderUserSitesChecklist(selectedIds) {
+    const selectedSet = new Set(selectedIds || []);
+    const box = $("user-sites-checklist");
+    if (!state.sites.length) {
+      box.innerHTML = '<div class="muted small">Нет зарегистрированных сайтов. Сначала подключите сайт.</div>';
+      return;
+    }
+    box.innerHTML = state.sites
+      .map(
+        (site) => `
+          <label class="check-row">
+            <input type="checkbox" name="user-site-id" value="${escapeHtml(site.id)}" ${
+              selectedSet.has(site.id) ? "checked" : ""
+            } />
+            <span><strong>${escapeHtml(site.name)}</strong> <span class="muted small">(${escapeHtml(site.start_url)})</span></span>
+          </label>
+        `
+      )
+      .join("");
+  }
+
+  function openUserModal(user) {
+    $("user-form-error").classList.add("hidden");
+    $("user-form").reset();
+    if (user) {
+      $("user-modal-title").textContent = `Редактирование: ${user.username}`;
+      $("user-edit-id").value = user.id;
+      $("user-username").value = user.username;
+      $("user-username").disabled = true;
+      $("user-fullname").value = user.full_name || "";
+      $("user-password").value = "";
+      $("user-password").required = false;
+      $("user-password-label").textContent = "Новый пароль (оставьте пустым, чтобы не менять)";
+      $("user-role").value = user.role;
+      $("user-active").checked = Boolean(user.is_active);
+      renderUserSitesChecklist(user.site_ids || []);
+    } else {
+      $("user-modal-title").textContent = "Создание нового пользователя";
+      $("user-edit-id").value = "";
+      $("user-username").disabled = false;
+      $("user-password").required = true;
+      $("user-password-label").textContent = "Пароль *";
+      $("user-role").value = "user";
+      $("user-active").checked = true;
+      renderUserSitesChecklist([]);
+    }
+    syncUserRoleFields();
+    $("user-modal").classList.remove("hidden");
+  }
+
+  function closeUserModal() {
+    $("user-modal").classList.add("hidden");
+  }
+
+  $("nav-profile").addEventListener("click", openProfileView);
+  $("btn-open-create-user").addEventListener("click", () => openUserModal(null));
+  $("btn-refresh-users").addEventListener("click", async () => {
+    await loadUsersTable();
+    showToast("Список пользователей обновлён.");
+  });
+  $("btn-close-user-modal").addEventListener("click", closeUserModal);
+  $("btn-cancel-user-modal").addEventListener("click", closeUserModal);
+  $("user-role").addEventListener("change", syncUserRoleFields);
+
+  $("user-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("user-form-error").classList.add("hidden");
+    const editId = $("user-edit-id").value.trim();
+    const role = $("user-role").value;
+    const selectedSiteIds = Array.from(
+      $("user-sites-checklist").querySelectorAll('input[name="user-site-id"]:checked')
+    ).map((el) => el.value);
+
+    try {
+      if (editId) {
+        const body = {
+          full_name: $("user-fullname").value.trim(),
+          role,
+          is_active: $("user-active").checked,
+          site_ids: role === "admin" ? [] : selectedSiteIds,
+        };
+        const pwd = $("user-password").value;
+        if (pwd) body.password = pwd;
+        await apiFetch(`/api/v1/admin/users/${encodeURIComponent(editId)}`, {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        });
+        showToast("Права и данные пользователя обновлены.");
+      } else {
+        await apiFetch("/api/v1/admin/users", {
+          method: "POST",
+          body: JSON.stringify({
+            username: $("user-username").value.trim(),
+            password: $("user-password").value,
+            full_name: $("user-fullname").value.trim(),
+            role,
+            is_active: $("user-active").checked,
+            site_ids: role === "admin" ? [] : selectedSiteIds,
+          }),
+        });
+        showToast("Новый пользователь создан.");
+      }
+      closeUserModal();
+      await loadUsersTable();
+    } catch (err) {
+      $("user-form-error").textContent = err.message;
+      $("user-form-error").classList.remove("hidden");
+    }
+  });
+
+  $("change-password-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("pwd-error").classList.add("hidden");
+    try {
+      await apiFetch("/api/v1/admin/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: $("pwd-current").value,
+          new_password: $("pwd-new").value,
+        }),
+      });
+      $("change-password-form").reset();
+      showToast("Пароль успешно изменён.");
+    } catch (err) {
+      $("pwd-error").textContent = err.message;
+      $("pwd-error").classList.remove("hidden");
+    }
+  });
 
   bootstrapSession();
 })();

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from site_search_common.models import (
@@ -14,32 +14,148 @@ from site_search_common.models import (
     CrawlJob,
     CrawlJobError,
     Site,
+    UserSiteAccess,
     WidgetConfig,
 )
-from site_search_common.schemas import JobStatus, JobTriggerType
+from site_search_common.schemas import JobStatus, JobTriggerType, UserRole
 
-from .api_schemas import SiteCreateRequest, SiteUpdateRequest, WidgetConfigUpdateRequest
+from .api_schemas import (
+    SiteCreateRequest,
+    SiteUpdateRequest,
+    UserCreateRequest,
+    UserUpdateRequest,
+    WidgetConfigUpdateRequest,
+)
 from .security import PasswordHasher
 
 
 class AdminUserRepository:
-    """Управление учётными записями администраторов."""
+    """Управление учётными записями администраторов, обычных пользователей и их правами на сайты (RBAC)."""
 
     @staticmethod
     def get_by_username(db: Session, username: str) -> AdminUser | None:
         return db.execute(
-            select(AdminUser).where(AdminUser.username == username)
+            select(AdminUser)
+            .where(AdminUser.username == username)
+            .options(selectinload(AdminUser.site_accesses).selectinload(UserSiteAccess.site))
         ).scalar_one_or_none()
+
+    @staticmethod
+    def get_by_id(db: Session, user_id: str) -> AdminUser | None:
+        return db.execute(
+            select(AdminUser)
+            .where(AdminUser.id == user_id)
+            .options(selectinload(AdminUser.site_accesses).selectinload(UserSiteAccess.site))
+        ).scalar_one_or_none()
+
+    @staticmethod
+    def list_users(db: Session) -> list[AdminUser]:
+        stmt = (
+            select(AdminUser)
+            .options(selectinload(AdminUser.site_accesses).selectinload(UserSiteAccess.site))
+            .order_by(AdminUser.created_at.asc())
+        )
+        return list(db.execute(stmt).scalars().all())
+
+    @staticmethod
+    def count_active_admins(db: Session) -> int:
+        stmt = select(func.count(AdminUser.id)).where(
+            AdminUser.role == UserRole.ADMIN.value,
+            AdminUser.is_active.is_(True),
+        )
+        return int(db.execute(stmt).scalar_one() or 0)
+
+    @staticmethod
+    def get_allowed_site_ids(db: Session, user: AdminUser) -> list[str]:
+        if user.role == UserRole.ADMIN.value:
+            return list(db.execute(select(Site.id)).scalars().all())
+        return list(
+            db.execute(
+                select(UserSiteAccess.site_id).where(UserSiteAccess.user_id == user.id)
+            ).scalars().all()
+        )
+
+    @classmethod
+    def create_user(cls, db: Session, req: UserCreateRequest) -> AdminUser:
+        user = AdminUser(
+            username=req.username.strip(),
+            password_hash=PasswordHasher.hash_password(req.password),
+            full_name=req.full_name.strip() or req.username.strip(),
+            role=req.role.value,
+            is_active=req.is_active,
+        )
+        db.add(user)
+        db.flush()
+
+        if req.role == UserRole.USER and req.site_ids:
+            valid_site_ids = set(
+                db.execute(select(Site.id).where(Site.id.in_(req.site_ids))).scalars().all()
+            )
+            for sid in valid_site_ids:
+                db.add(UserSiteAccess(user_id=user.id, site_id=sid))
+
+        db.commit()
+        db.expire_all()
+        return cls.get_by_id(db, user.id)  # type: ignore[return-value]
+
+    @classmethod
+    def update_user(cls, db: Session, user: AdminUser, req: UserUpdateRequest) -> AdminUser:
+        if req.full_name is not None:
+            user.full_name = req.full_name.strip() or user.username
+        if req.password is not None:
+            user.password_hash = PasswordHasher.hash_password(req.password)
+        if req.role is not None:
+            user.role = req.role.value
+        if req.is_active is not None:
+            user.is_active = req.is_active
+
+        # Обновляем привязку доступных сайтов
+        if user.role == UserRole.ADMIN.value:
+            # Для администратора индивидуальные ограничения не требуются
+            for acc in list(user.site_accesses):
+                db.delete(acc)
+        elif req.site_ids is not None:
+            existing_by_site = {acc.site_id: acc for acc in user.site_accesses}
+            valid_target = set(
+                db.execute(select(Site.id).where(Site.id.in_(req.site_ids))).scalars().all()
+            ) if req.site_ids else set()
+
+            for sid, acc in existing_by_site.items():
+                if sid not in valid_target:
+                    db.delete(acc)
+            for sid in valid_target:
+                if sid not in existing_by_site:
+                    db.add(UserSiteAccess(user_id=user.id, site_id=sid))
+
+        db.commit()
+        db.expire_all()
+        return cls.get_by_id(db, user.id)  # type: ignore[return-value]
+
+    @staticmethod
+    def update_password(db: Session, user: AdminUser, new_password: str) -> AdminUser:
+        user.password_hash = PasswordHasher.hash_password(new_password)
+        db.commit()
+        db.refresh(user)
+        return user
+
+    @staticmethod
+    def delete_user(db: Session, user: AdminUser) -> None:
+        db.delete(user)
+        db.commit()
 
     @staticmethod
     def ensure_bootstrap_admin(db: Session, username: str, password: str) -> AdminUser:
         existing = AdminUserRepository.get_by_username(db, username)
         if existing:
+            if existing.role != UserRole.ADMIN.value:
+                existing.role = UserRole.ADMIN.value
+                db.commit()
             return existing
         admin = AdminUser(
             username=username,
             password_hash=PasswordHasher.hash_password(password),
             full_name="Администратор системы",
+            role=UserRole.ADMIN.value,
             is_active=True,
         )
         db.add(admin)
@@ -93,12 +209,16 @@ class SiteRepository:
         return cls.get_by_id(db, site.id)  # type: ignore[return-value]
 
     @staticmethod
-    def list_sites(db: Session) -> list[Site]:
+    def list_sites(db: Session, allowed_site_ids: set[str] | None = None) -> list[Site]:
         stmt = (
             select(Site)
             .options(selectinload(Site.widget), selectinload(Site.jobs))
             .order_by(desc(Site.created_at))
         )
+        if allowed_site_ids is not None:
+            if not allowed_site_ids:
+                return []
+            stmt = stmt.where(Site.id.in_(allowed_site_ids))
         return list(db.execute(stmt).scalars().all())
 
     @staticmethod

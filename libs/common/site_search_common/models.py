@@ -21,7 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
-from .schemas import JobStatus, JobTriggerType
+from .schemas import JobStatus, JobTriggerType, UserRole
 
 
 def _utc_now() -> datetime:
@@ -37,7 +37,7 @@ def _new_public_key() -> str:
 
 
 class AdminUser(Base):
-    """Учётная запись авторизованного администратора панели управления (ФТ-18, НТ-02)."""
+    """Учётная запись пользователя панели управления (администратор или оператор сайтов, ФТ-18, НТ-02)."""
 
     __tablename__ = "admin_users"
 
@@ -45,8 +45,31 @@ class AdminUser(Base):
     username: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
     full_name: Mapped[str] = mapped_column(String(200), default="Администратор")
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default=UserRole.ADMIN.value)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+    site_accesses: Mapped[list["UserSiteAccess"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+
+class UserSiteAccess(Base):
+    """Назначение доступных сайтов обычному пользователю панели (развёртывание в вышестоящей организации)."""
+
+    __tablename__ = "user_site_access"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("admin_users.id", ondelete="CASCADE"), primary_key=True
+    )
+    site_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True
+    )
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+    user: Mapped["AdminUser"] = relationship(back_populates="site_accesses")
+    site: Mapped["Site"] = relationship(back_populates="user_accesses")
 
 
 class Site(Base):
@@ -82,6 +105,10 @@ class Site(Base):
         order_by="desc(CrawlJob.created_at)",
     )
     sources: Mapped[list["IndexedSource"]] = relationship(
+        back_populates="site",
+        cascade="all, delete-orphan",
+    )
+    user_accesses: Mapped[list["UserSiteAccess"]] = relationship(
         back_populates="site",
         cascade="all, delete-orphan",
     )
