@@ -172,6 +172,56 @@ def test_html_pages_prioritized_over_multipage_pdf_documents():
     assert groups[0].source_format == DocumentFormat.HTML
     assert groups[1].source_format == DocumentFormat.PDF
 
+    # Проверка передачи max_chunks_per_source и html_boost в hybrid_search -> fuse_rrf
+    backend = InMemorySearchBackend()
+    embedder = LocalHashingEmbeddingClient(dim=128)
+    idx = "site_cap_and_boost"
+    pdf_chunks = [
+        ChunkRecord(
+            chunk_id=f"pdf_chunk_{i}",
+            site_id="site-a",
+            source_id="src_big_pdf",
+            url="https://ashauszn.gov74.ru/files/388p.pdf",
+            title="Постановление № 388-П Ветеран труда",
+            source_format=DocumentFormat.PDF,
+            page_number=i,
+            chunk_index=i - 1,
+            text="Административный регламент присвоения звания Ветеран труда и выдачи удостоверения.",
+        )
+        for i in range(1, 6)
+    ]
+    html_chunk = ChunkRecord(
+        chunk_id="html_chunk_1",
+        site_id="site-a",
+        source_id="src_html_page",
+        url="https://ashauszn.gov74.ru/ashauszn/activity/lgot/id/vt.htm",
+        title="Присвоение звания Ветеран труда и выдача удостоверения",
+        source_format=DocumentFormat.HTML,
+        text="Порядок присвоения звания Ветеран труда и выдачи удостоверения.",
+    )
+    all_recs = pdf_chunks + [html_chunk]
+    vecs = embedder.embed_texts([f"{r.title} {r.text}" for r in all_recs], mode="passage")
+    for rec, vec in zip(all_recs, vecs):
+        rec.embedding = vec
+    backend.replace_source_chunks(idx, "src_big_pdf", pdf_chunks)
+    backend.replace_source_chunks(idx, "src_html_page", [html_chunk])
+
+    q = "удостоверение ветеран труда"
+    q_vec = embedder.embed_texts([q], mode="query")[0]
+    hits = backend.hybrid_search(
+        idx,
+        q,
+        q_vec,
+        top_k_bm25=80,
+        top_k_knn=80,
+        rrf_k=60,
+        limit=30,
+        html_boost=1.35,
+        max_chunks_per_source=2,
+    )
+    assert hits[0].source_id == "src_html_page"
+    assert sum(1 for h in hits if h.source_id == "src_big_pdf") <= 2
+
 
 def test_post_filter_strips_accessibility_query_params_and_deduplicates():
     pf = ResponsePostFilter(max_snippet_chars=200, max_sources=5)

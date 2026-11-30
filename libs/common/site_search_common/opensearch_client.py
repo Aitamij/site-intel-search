@@ -157,10 +157,12 @@ class SearchIndexBackend(Protocol):
         query_text: str,
         query_vector: list[float],
         *,
-        top_k_bm25: int = 20,
-        top_k_knn: int = 20,
+        top_k_bm25: int = 80,
+        top_k_knn: int = 80,
         rrf_k: int = 60,
-        limit: int = 10,
+        limit: int = 30,
+        html_boost: float = 1.35,
+        max_chunks_per_source: int = 2,
     ) -> list[SearchHit]: ...
 
 
@@ -261,10 +263,12 @@ class OpenSearchBackend:
         query_text: str,
         query_vector: list[float],
         *,
-        top_k_bm25: int = 20,
-        top_k_knn: int = 20,
+        top_k_bm25: int = 80,
+        top_k_knn: int = 80,
         rrf_k: int = 60,
-        limit: int = 10,
+        limit: int = 30,
+        html_boost: float = 1.35,
+        max_chunks_per_source: int = 2,
     ) -> list[SearchHit]:
         if not self.client.indices.exists(index=index_name):
             return []
@@ -310,7 +314,14 @@ class OpenSearchBackend:
                 for h in knn_resp.get("hits", {}).get("hits", [])
             ]
 
-        return fuse_rrf(bm25_hits, knn_hits, rrf_k=rrf_k, limit=limit)
+        return fuse_rrf(
+            bm25_hits,
+            knn_hits,
+            rrf_k=rrf_k,
+            limit=limit,
+            html_boost=html_boost,
+            max_chunks_per_source=max_chunks_per_source,
+        )
 
 
 # --- Лёгкий локальный движок BM25 + Cosine + RRF для автономных тестов и локальной отладки ---
@@ -432,10 +443,12 @@ class InMemorySearchBackend:
         query_text: str,
         query_vector: list[float],
         *,
-        top_k_bm25: int = 20,
-        top_k_knn: int = 20,
+        top_k_bm25: int = 80,
+        top_k_knn: int = 80,
         rrf_k: int = 60,
-        limit: int = 10,
+        limit: int = 30,
+        html_boost: float = 1.35,
+        max_chunks_per_source: int = 2,
     ) -> list[SearchHit]:
         docs = list(self._indices.get(index_name, {}).values())
         if not docs:
@@ -513,7 +526,14 @@ class InMemorySearchBackend:
             for sc, d in knn_scored[:top_k_knn]
         ]
 
-        return fuse_rrf(bm25_hits, knn_hits, rrf_k=rrf_k, limit=limit)
+        return fuse_rrf(
+            bm25_hits,
+            knn_hits,
+            rrf_k=rrf_k,
+            limit=limit,
+            html_boost=html_boost,
+            max_chunks_per_source=max_chunks_per_source,
+        )
 
 
 def create_search_backend(

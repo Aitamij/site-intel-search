@@ -52,14 +52,18 @@ class AppSettings(BaseSettings):
     admin_bootstrap_username: str = Field(default="admin")
     admin_bootstrap_password: str = Field(default="admin123")
 
-    # Параметры гибридного поиска и порогов отбора
+    # Параметры гибридного поиска и порогов отбора (таблица 27 отчёта)
     search_top_k_bm25: int = Field(default=80, ge=1)
     search_top_k_knn: int = Field(default=80, ge=1)
     search_rrf_k: int = Field(default=60, ge=1)
+    search_max_chunks_per_source: int = Field(default=2, ge=1)
     search_candidate_limit: int = Field(default=30, ge=1)
     search_min_rrf_score: float = Field(default=0.005, ge=0.0)
     search_max_sources_in_response: int = Field(default=5, ge=1)
     search_html_priority_boost: float = Field(default=1.35, ge=1.0)
+
+    # Режим выполнения фоновых заданий (false в контейнерном режиме с отдельным воркером indexer)
+    run_inline_jobs: bool = Field(default=False)
 
     # Параметры извлечения документов и чанкинга
     ocr_enabled: bool = Field(default=True)

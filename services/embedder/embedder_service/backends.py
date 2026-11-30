@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal, Protocol, runtime_checkable
 
-from site_indexer.embed_client import compute_deterministic_embedding
+from site_search_common.embeddings import compute_deterministic_embedding
 
 EmbedMode = Literal["passage", "query"]
 

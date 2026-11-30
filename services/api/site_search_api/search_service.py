@@ -99,6 +99,8 @@ class ChatOrchestrationService:
                 top_k_knn=self.settings.search_top_k_knn,
                 rrf_k=self.settings.search_rrf_k,
                 limit=self.settings.search_candidate_limit,
+                html_boost=self.settings.search_html_priority_boost,
+                max_chunks_per_source=self.settings.search_max_chunks_per_source,
             )
 
             # Формальная проверка наличия кандидатов и порога RRF (без лишнего вызова LLM)

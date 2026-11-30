@@ -27,7 +27,10 @@ from .sessions import SessionStore, create_session_store
 
 
 def _project_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+    root = Path(__file__).resolve().parents[3]
+    if not (root / "frontend").exists() and Path("/app/frontend").exists():
+        return Path("/app")
+    return root
 
 
 def create_app(
@@ -37,10 +40,11 @@ def create_app(
     embedding_client: EmbeddingClient | None = None,
     session_store: SessionStore | None = None,
     dialog_agent: DialogAgent | None = None,
-    run_inline_jobs: bool = True,
+    run_inline_jobs: bool | None = None,
 ) -> FastAPI:
     """Собирает экземпляр FastAPI со всеми зависимостями, роутерами и статикой прототипа."""
     cfg = settings or get_settings()
+    effective_inline_jobs = cfg.run_inline_jobs if run_inline_jobs is None else run_inline_jobs
     engine, session_factory = create_engine_and_session(cfg.database_url)
     init_db(engine)
 
@@ -128,8 +132,8 @@ def create_app(
         embedding_client=embedder,
         search_backend=backend,
     )
-    app.state.run_inline_jobs = run_inline_jobs
-    app.state.inline_pipeline = inline_pipeline
+    app.state.run_inline_jobs = effective_inline_jobs
+    app.state.inline_pipeline = inline_pipeline if effective_inline_jobs else None
 
     app.include_router(health.router)
     app.include_router(auth.router)
