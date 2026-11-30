@@ -1,0 +1,85 @@
+"""Серверная пост-фильтрация и проверка достоверности выдачи (ФТ-13, ФТ-16, НТ-06)."""
+
+from __future__ import annotations
+
+from site_search_common.schemas import SearchHit, SourceGroup
+from site_search_common.url_utils import HostValidator
+
+
+class ResponsePostFilter:
+    """Формирует итоговую выдачу строго из записей индекса сайта и проверяет разрешённые хосты."""
+
+    def __init__(self, max_snippet_chars: int = 340, max_sources: int = 5) -> None:
+        self.max_snippet_chars = max_snippet_chars
+        self.max_sources = max_sources
+
+    def build_verified_sources(
+        self,
+        *,
+        site_id: str,
+        allowed_hosts: list[str],
+        candidates: list[SearchHit],
+        selected_chunk_ids: list[str],
+    ) -> list[SourceGroup]:
+        """Отбирает только проверенные фрагменты индекса, фильтрует URL по домену и группирует по источнику."""
+        validator = HostValidator(allowed_hosts)
+        candidate_map: dict[str, SearchHit] = {c.chunk_id: c for c in candidates}
+
+        verified_hits: list[SearchHit] = []
+        seen_chunk_ids: set[str] = set()
+
+        for cid in selected_chunk_ids:
+            if cid in seen_chunk_ids:
+                continue
+            hit = candidate_map.get(cid)
+            if hit is None:
+                # Игнорируем вымышленные или чужие chunk_id от LLM (ФТ-16, НТ-06)
+                continue
+            if hit.site_id != site_id:
+                # Строгая изоляция по сайту (ФТ-13, НТ-02)
+                continue
+            if not validator.is_host_allowed(hit.url):
+                # Запрещаем любые ссылки вне разрешённых хостов сайта (ФТ-16)
+                continue
+            seen_chunk_ids.add(cid)
+            verified_hits.append(hit)
+
+        # Группировка фрагментов одного источника (ФТ-13)
+        grouped: dict[str, SourceGroup] = {}
+        order: list[str] = []
+
+        for hit in verified_hits:
+            if hit.source_id not in grouped:
+                if len(order) >= self.max_sources:
+                    continue
+                order.append(hit.source_id)
+                grouped[hit.source_id] = SourceGroup(
+                    source_id=hit.source_id,
+                    title=hit.title,
+                    url=hit.url,
+                    source_format=hit.source_format,
+                    page_numbers=[hit.page_number] if hit.page_number is not None else [],
+                    snippet=self._make_snippet(hit.text),
+                    score=hit.rrf_score,
+                    matched_chunk_ids=[hit.chunk_id],
+                )
+            else:
+                grp = grouped[hit.source_id]
+                if hit.page_number is not None and hit.page_number not in grp.page_numbers:
+                    grp.page_numbers.append(hit.page_number)
+                    grp.page_numbers.sort()
+                grp.matched_chunk_ids.append(hit.chunk_id)
+                if hit.rrf_score > grp.score:
+                    grp.score = hit.rrf_score
+
+        return [grouped[sid] for sid in order]
+
+    def _make_snippet(self, text: str) -> str:
+        compact = " ".join(text.split())
+        if len(compact) <= self.max_snippet_chars:
+            return compact
+        cut = compact[: self.max_snippet_chars]
+        last_space = cut.rfind(" ")
+        if last_space > self.max_snippet_chars // 2:
+            cut = cut[:last_space]
+        return f"{cut}…"

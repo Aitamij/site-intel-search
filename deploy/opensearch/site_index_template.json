@@ -1,0 +1,66 @@
+{
+  "settings": {
+    "index": {
+      "knn": true,
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    },
+    "analysis": {
+      "filter": {
+        "russian_stop": {
+          "type": "stop",
+          "stopwords": "_russian_"
+        },
+        "russian_stemmer": {
+          "type": "stemmer",
+          "language": "russian"
+        }
+      },
+      "analyzer": {
+        "russian_morphology": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": [
+            "lowercase",
+            "russian_stop",
+            "russian_stemmer"
+          ]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "properties": {
+      "chunk_id": { "type": "keyword" },
+      "site_id": { "type": "keyword" },
+      "source_id": { "type": "keyword" },
+      "url": { "type": "keyword" },
+      "parent_url": { "type": "keyword" },
+      "source_format": { "type": "keyword" },
+      "page_number": { "type": "integer" },
+      "chunk_index": { "type": "integer" },
+      "is_ocr": { "type": "boolean" },
+      "content_hash": { "type": "keyword" },
+      "indexed_at": { "type": "date" },
+      "title": {
+        "type": "text",
+        "analyzer": "russian_morphology",
+        "fields": { "keyword": { "type": "keyword", "ignore_above": 512 } }
+      },
+      "text": {
+        "type": "text",
+        "analyzer": "russian_morphology"
+      },
+      "embedding": {
+        "type": "knn_vector",
+        "dimension": 1024,
+        "method": {
+          "name": "hnsw",
+          "space_type": "cosinesimil",
+          "engine": "lucene",
+          "parameters": { "ef_construction": 128, "m": 16 }
+        }
+      }
+    }
+  }
+}

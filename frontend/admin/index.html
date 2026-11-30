@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Панель управления — Интеллектуальный поиск по веб-сайтам</title>
+  <link rel="stylesheet" href="/admin/styles.css" />
+</head>
+<body>
+  <!-- Экран 1: Авторизация администратора -->
+  <div id="login-screen" class="login-wrapper hidden">
+    <div class="login-card">
+      <div class="brand-badge">ПК Интеллектуальный поиск</div>
+      <h1>Вход в панель управления</h1>
+      <p class="muted">Управление подключёнными сайтами, чат-виджетами и фоновой индексацией</p>
+      <form id="login-form" class="stack-md">
+        <div class="field">
+          <label for="login-username">Имя пользователя</label>
+          <input id="login-username" type="text" required autocomplete="username" value="admin" />
+        </div>
+        <div class="field">
+          <label for="login-password">Пароль</label>
+          <input id="login-password" type="password" required autocomplete="current-password" value="admin123" />
+        </div>
+        <div id="login-error" class="alert alert-danger hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">Войти</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Основной интерфейс административной панели -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="logo-title">Поиск по сайтам</div>
+        <div class="logo-sub">Панель администратора v0.2</div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button id="nav-dashboard" class="nav-item active" type="button">
+          Все подключённые сайты
+        </button>
+      </nav>
+
+      <div class="sidebar-section-label">Подключённые сайты</div>
+      <div id="sidebar-sites" class="sidebar-sites"></div>
+
+      <div class="sidebar-footer">
+        <button id="btn-open-create-site" class="btn btn-primary btn-full" type="button">
+          + Подключить сайт
+        </button>
+        <div class="admin-meta">
+          <div>
+            <div id="admin-name" class="admin-name">Администратор</div>
+            <div id="health-pill" class="health-pill">API: проверка…</div>
+          </div>
+          <button id="btn-logout" class="btn btn-ghost btn-sm" type="button">Выйти</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <div id="toast-container" class="toast-container"></div>
+
+      <!-- Экран 2: Обзор подключённых сайтов -->
+      <section id="view-dashboard" class="view">
+        <div class="view-header">
+          <div>
+            <h1>Подключённые веб-сайты</h1>
+            <p class="muted">Каждый сайт индексируется в изолированный индекс OpenSearch и имеет собственный ключ виджета.</p>
+          </div>
+          <button id="btn-dashboard-add" class="btn btn-primary" type="button">+ Подключить сайт</button>
+        </div>
+
+        <div class="kpi-grid" id="dashboard-kpis"></div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Реестр сайтов</h2>
+            <button id="btn-refresh-sites" class="btn btn-secondary btn-sm" type="button">Обновить</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Наименование сайта</th>
+                  <th>Стартовый URL</th>
+                  <th>Фрагментов в индексе</th>
+                  <th>Последняя индексация</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="sites-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Экран 3: Карточка сайта (вкладки: Обход / Виджет / Индексация) -->
+      <section id="view-site-detail" class="view hidden">
+        <div class="view-header">
+          <div>
+            <button id="btn-back-dashboard" class="link-back" type="button">← К списку сайтов</button>
+            <h1 id="detail-site-name">Сайт</h1>
+            <div class="muted small">
+              Индекс OpenSearch: <code id="detail-index-name"></code> · Фрагментов: <strong id="detail-chunks-count">0</strong>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="btn-quick-reindex" class="btn btn-primary" type="button">Запустить индексацию</button>
+            <button id="btn-delete-site" class="btn btn-danger-outline" type="button">Удалить сайт</button>
+          </div>
+        </div>
+
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="settings" type="button">Настройки обхода</button>
+          <button class="tab-btn" data-tab="widget" type="button">Виджет и встраивание</button>
+          <button class="tab-btn" data-tab="jobs" type="button">Индексация и журнал заданий</button>
+        </div>
+
+        <!-- Вкладка 1: Настройки обхода (ВИ-01, ФТ-01) -->
+        <div id="tab-settings" class="tab-panel">
+          <form id="site-settings-form" class="panel stack-md">
+            <div class="form-grid">
+              <div class="field">
+                <label for="edit-site-name">Наименование сайта *</label>
+                <input id="edit-site-name" type="text" required />
+              </div>
+              <div class="field">
+                <label for="edit-start-url">Стартовый URL *</label>
+                <input id="edit-start-url" type="url" required placeholder="https://example.gov.ru/" />
+              </div>
+              <div class="field">
+                <label for="edit-allowed-hosts">Разрешённые хосты (по одному на строку)</label>
+                <textarea id="edit-allowed-hosts" rows="3"></textarea>
+              </div>
+              <div class="field">
+                <label for="edit-exclude-patterns">Маски исключений URL (glob или re:..., по одной на строку)</label>
+                <textarea id="edit-exclude-patterns" rows="3" placeholder="*/print/*&#10;*/admin/*"></textarea>
+              </div>
+              <div class="field">
+                <label for="edit-max-depth">Максимальная глубина обхода</label>
+                <input id="edit-max-depth" type="number" min="0" max="10" />
+              </div>
+              <div class="field">
+                <label for="edit-max-pages">Лимит страниц на обход</label>
+                <input id="edit-max-pages" type="number" min="1" max="50000" />
+              </div>
+              <div class="field">
+                <label for="edit-max-file-mb">Макс. размер вложения (МБ)</label>
+                <input id="edit-max-file-mb" type="number" min="1" max="200" />
+              </div>
+              <div class="field checkboxes">
+                <label class="check-row"><input id="edit-robots" type="checkbox" /> Соблюдать robots.txt</label>
+                <label class="check-row"><input id="edit-sitemap" type="checkbox" /> Использовать sitemap.xml</label>
+                <label class="check-row"><input id="edit-active" type="checkbox" /> Сайт активен для поиска</label>
+              </div>
+            </div>
+            <div id="settings-error" class="alert alert-danger hidden"></div>
+            <div class="panel-actions">
+              <button type="submit" class="btn btn-primary">Сохранить настройки</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Вкладка 2: Виджет и встраивание (ВИ-02, ФТ-02) -->
+        <div id="tab-widget" class="tab-panel hidden">
+          <div class="two-col">
+            <form id="widget-form" class="panel stack-md">
+              <h2>Настройки оформления виджета</h2>
+              <div class="field">
+                <label for="wgt-title">Заголовок окна чата</label>
+                <input id="wgt-title" type="text" required />
+              </div>
+              <div class="field">
+                <label for="wgt-color">Акцентный цвет (HEX)</label>
+                <div class="color-row">
+                  <input id="wgt-color-picker" type="color" value="#1D4ED8" />
+                  <input id="wgt-color" type="text" value="#1D4ED8" pattern="#[0-9A-Fa-f]{6}" required />
+                </div>
+              </div>
+              <div class="field">
+                <label for="wgt-welcome">Приветственное сообщение</label>
+                <textarea id="wgt-welcome" rows="3" required></textarea>
+              </div>
+              <div class="field">
+                <label for="wgt-placeholder">Подсказка в поле ввода</label>
+                <input id="wgt-placeholder" type="text" required />
+              </div>
+              <label class="check-row">
+                <input id="wgt-enabled" type="checkbox" /> Виджет включён и принимает запросы
+              </label>
+              <div id="widget-error" class="alert alert-danger hidden"></div>
+              <div class="panel-actions">
+                <button type="submit" class="btn btn-primary">Сохранить настройки виджета</button>
+              </div>
+            </form>
+
+            <div class="stack-md">
+              <div class="panel stack-sm">
+                <h2>Предпросмотр виджета</h2>
+                <div class="widget-preview-box">
+                  <div class="wp-header" id="wp-header">
+                    <div class="wp-title" id="wp-title">Поиск по сайту</div>
+                    <div class="wp-sub">Только проверенные ссылки на материалы сайта</div>
+                  </div>
+                  <div class="wp-body">
+                    <div class="wp-bubble" id="wp-welcome">Здравствуйте!</div>
+                  </div>
+                  <div class="wp-input-bar">
+                    <span id="wp-placeholder" class="muted small">Введите вопрос...</span>
+                    <span class="wp-send" id="wp-send">Найти</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel stack-sm">
+                <h2>Код встраивания на сайт</h2>
+                <p class="muted small">Вставьте этот фрагмент перед закрывающим тегом <code>&lt;/body&gt;</code> на страницах сайта.</p>
+                <pre id="embed-code-box" class="code-box"></pre>
+                <div class="btn-row">
+                  <button id="btn-copy-embed" class="btn btn-secondary" type="button">Копировать код</button>
+                  <a id="btn-open-widget-preview" class="btn btn-primary" href="#" target="_blank" rel="noopener">Открыть живой стенд ↗</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Вкладка 3: Индексация и журнал заданий (ВИ-03, ВИ-04, ФТ-03, ФТ-04) -->
+        <div id="tab-jobs" class="tab-panel hidden">
+          <div class="panel stack-md">
+            <div class="panel-header">
+              <div>
+                <h2>Управление индексацией</h2>
+                <p class="muted small">По одному сайту одновременно выполняется не более одного фонового задания.</p>
+              </div>
+              <div class="btn-row">
+                <button id="btn-run-initial" class="btn btn-primary" type="button">Первичная индексация</button>
+                <button id="btn-run-reindex" class="btn btn-secondary" type="button">Повторная индексация</button>
+              </div>
+            </div>
+
+            <div id="active-job-banner" class="job-progress-box hidden"></div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Статус</th>
+                    <th>Тип</th>
+                    <th>Страницы (HTML)</th>
+                    <th>Документы / OCR</th>
+                    <th>Фрагменты</th>
+                    <th>Ошибки</th>
+                    <th>Запущено</th>
+                    <th>Детали</th>
+                  </tr>
+                </thead>
+                <tbody id="jobs-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="job-errors-panel" class="panel stack-sm hidden" style="margin-top: 16px;">
+            <div class="panel-header">
+              <h2 id="job-errors-title">Журнал ошибок задания</h2>
+              <button id="btn-close-errors" class="btn btn-ghost btn-sm" type="button">Скрыть</button>
+            </div>
+            <div id="job-errors-summary" class="muted small"></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Этап</th>
+                    <th>Код ошибки</th>
+                    <th>Адрес источника (URL)</th>
+                    <th>Описание причины</th>
+                  </tr>
+                </thead>
+                <tbody id="job-errors-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Модальное окно создания сайта (ВИ-01) -->
+  <div id="create-site-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Подключение нового веб-сайта</h2>
+        <button id="btn-close-modal" class="btn btn-ghost btn-sm" type="button">✕</button>
+      </div>
+      <form id="create-site-form" class="stack-md">
+        <div class="field">
+          <label for="new-site-name">Наименование сайта *</label>
+          <input id="new-site-name" type="text" required placeholder="Портал Министерства цифрового развития" />
+        </div>
+        <div class="field">
+          <label for="new-start-url">Стартовый URL *</label>
+          <input id="new-start-url" type="url" required placeholder="http://127.0.0.1:8000/demo/index.html" />
+        </div>
+        <div class="field">
+          <label for="new-allowed-hosts">Разрешённые хосты (оставьте пустым для автоопределения из стартового URL)</label>
+          <textarea id="new-allowed-hosts" rows="2" placeholder="example.gov.ru"></textarea>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="new-max-depth">Глубина обхода</label>
+            <input id="new-max-depth" type="number" min="0" max="10" value="3" />
+          </div>
+          <div class="field">
+            <label for="new-max-pages">Лимит страниц</label>
+            <input id="new-max-pages" type="number" min="1" max="50000" value="500" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="new-exclude-patterns">Маски исключений URL (по одной на строку)</label>
+          <textarea id="new-exclude-patterns" rows="2" placeholder="*/print/*&#10;*/admin/*"></textarea>
+        </div>
+        <div id="create-site-error" class="alert alert-danger hidden"></div>
+        <div class="modal-footer">
+          <button id="btn-cancel-modal" class="btn btn-secondary" type="button">Отмена</button>
+          <button type="submit" class="btn btn-primary">Зарегистрировать сайт</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/admin/app.js"></script>
+</body>
+</html>

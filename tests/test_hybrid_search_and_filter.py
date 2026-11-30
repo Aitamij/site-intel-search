@@ -1,0 +1,125 @@
+"""Тесты гибридного поиска (BM25 + k-NN + RRF) и серверной пост-фильтрации (ФТ-12, ФТ-13, ФТ-16, НТ-06)."""
+
+from __future__ import annotations
+
+from site_indexer.embed_client import LocalHashingEmbeddingClient
+from site_search_api.post_filter import ResponsePostFilter
+from site_search_common.opensearch_client import InMemorySearchBackend
+from site_search_common.schemas import ChunkRecord, DocumentFormat, SearchHit
+
+
+def test_hybrid_search_russian_morphology_semantics_and_typos():
+    backend = InMemorySearchBackend()
+    embedder = LocalHashingEmbeddingClient(dim=256)
+    index_name = "site_hybrid_test"
+
+    records = [
+        ChunkRecord(
+            chunk_id="c_family",
+            site_id="s1",
+            source_id="src_family",
+            url="https://digital.gov74.ru/support/family",
+            title="Меры социальной поддержки семей с детьми",
+            source_format=DocumentFormat.HTML,
+            text="Единовременные и ежемесячные пособия семьям с детьми, областной материнский капитал.",
+        ),
+        ChunkRecord(
+            chunk_id="c_pension",
+            site_id="s1",
+            source_id="src_pension",
+            url="https://digital.gov74.ru/support/pensioners",
+            title="Транспортные льготы для пенсионеров области",
+            source_format=DocumentFormat.HTML,
+            text="Порядок оформления льготного проезда и компенсаций для пенсионеров региона.",
+        ),
+        ChunkRecord(
+            chunk_id="c_anticorr",
+            site_id="s1",
+            source_id="src_anticorr",
+            url="https://digital.gov74.ru/anticorruption",
+            title="Противодействие коррупции",
+            source_format=DocumentFormat.PDF,
+            page_number=1,
+            text="Комиссия по урегулированию конфликта интересов и прием сообщений о коррупционных фактах.",
+        ),
+    ]
+    vecs = embedder.embed_texts([f"{r.title} {r.text}" for r in records], mode="passage")
+    for rec, vec in zip(records, vecs):
+        rec.embedding = vec
+        backend.replace_source_chunks(index_name, rec.source_id, [rec])
+
+    # 1. Морфология русского языка (BM25): "льготы пенсионерам" -> "пенсионеров"
+    q1 = "льготы пенсионерам"
+    hits1 = backend.hybrid_search(index_name, q1, embedder.embed_texts([q1], mode="query")[0])
+    assert hits1 and hits1[0].source_id == "src_pension"
+
+    # 2. Семантический поиск бытовым запросом: "появление малыша" -> "Меры социальной поддержки семей с детьми"
+    q2 = "появление малыша"
+    hits2 = backend.hybrid_search(index_name, q2, embedder.embed_texts([q2], mode="query")[0])
+    assert hits2 and hits2[0].source_id == "src_family"
+
+    # 3. Устойчивость к опечатке: "корупция" -> "Противодействие коррупции"
+    q3 = "корупция"
+    hits3 = backend.hybrid_search(index_name, q3, embedder.embed_texts([q3], mode="query")[0])
+    assert hits3 and hits3[0].source_id == "src_anticorr"
+
+
+def test_post_filter_blocks_hallucinated_ids_foreign_domains_and_groups_pages():
+    pf = ResponsePostFilter(max_snippet_chars=200, max_sources=5)
+    candidates = [
+        SearchHit(
+            chunk_id="ok_pdf_p2",
+            site_id="site-a",
+            source_id="src_pdf",
+            url="https://digital.gov74.ru/docs/order.pdf",
+            title="Приказ № 142-П",
+            source_format=DocumentFormat.PDF,
+            page_number=2,
+            text="Страница 2 приказа о порядке обжалования.",
+            rrf_score=0.025,
+        ),
+        SearchHit(
+            chunk_id="ok_pdf_p1",
+            site_id="site-a",
+            source_id="src_pdf",
+            url="https://digital.gov74.ru/docs/order.pdf",
+            title="Приказ № 142-П",
+            source_format=DocumentFormat.PDF,
+            page_number=1,
+            text="Страница 1 приказа о выплатах семьям.",
+            rrf_score=0.032,
+        ),
+        SearchHit(
+            chunk_id="bad_domain",
+            site_id="site-a",
+            source_id="src_evil",
+            url="https://phishing.evil.ru/fake-page",
+            title="Вредоносная ссылка",
+            source_format=DocumentFormat.HTML,
+            text="Недопустимый внешний домен.",
+            rrf_score=0.040,
+        ),
+        SearchHit(
+            chunk_id="wrong_site",
+            site_id="site-b",
+            source_id="src_other",
+            url="https://digital.gov74.ru/other",
+            title="Чужой сайт",
+            source_format=DocumentFormat.HTML,
+            text="Запись из другого сайта.",
+            rrf_score=0.040,
+        ),
+    ]
+
+    groups = pf.build_verified_sources(
+        site_id="site-a",
+        allowed_hosts=["digital.gov74.ru"],
+        candidates=candidates,
+        selected_chunk_ids=["hallucinated_id_999", "bad_domain", "wrong_site", "ok_pdf_p2", "ok_pdf_p1"],
+    )
+
+    assert len(groups) == 1
+    assert groups[0].source_id == "src_pdf"
+    assert groups[0].url == "https://digital.gov74.ru/docs/order.pdf"
+    assert groups[0].page_numbers == [1, 2]
+    assert groups[0].score == 0.032
