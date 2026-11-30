@@ -104,11 +104,7 @@ class DocumentExtractionDispatcher:
 
         combined_text = "\n\n".join(p.text for p in non_empty_pages)
         content_hash = hashlib.sha256(combined_text.encode("utf-8")).hexdigest()
-        title = (
-            meta_title
-            or (fallback_title.strip() if fallback_title else None)
-            or self._title_from_url(source_url)
-        )
+        title = self._choose_title(meta_title, fallback_title, source_url)
 
         return ExtractedDocument(
             source_url=source_url,
@@ -121,6 +117,46 @@ class DocumentExtractionDispatcher:
             ocr_pages_count=sum(1 for p in non_empty_pages if p.is_ocr),
             warnings=warnings,
         )
+
+    _GENERIC_TITLES = frozenset(
+        {
+            "закон",
+            "приложение",
+            "приложение 1",
+            "приложение № 1",
+            "документ",
+            "скачать",
+            "скачать документ",
+            "untitled",
+            "microsoft word",
+        }
+    )
+
+    @classmethod
+    def _choose_title(
+        cls,
+        meta_title: str | None,
+        fallback_title: str | None,
+        source_url: str,
+    ) -> str:
+        """Выбирает наиболее информативный заголовок документа, отсекая обрывочные метаданные ('П', 'Закон', 'Приложение 1')."""
+        url_title = cls._title_from_url(source_url)
+        clean_meta = (meta_title or "").strip()
+        clean_fallback = (fallback_title or "").strip()
+
+        def _is_informative(candidate: str) -> bool:
+            low = candidate.lower()
+            if len(candidate) < 8 or low in cls._GENERIC_TITLES:
+                return False
+            if low.startswith("скачать") and len(candidate) < 35:
+                return False
+            return True
+
+        if _is_informative(clean_meta):
+            return clean_meta
+        if _is_informative(clean_fallback):
+            return clean_fallback
+        return url_title or clean_meta or clean_fallback or source_url
 
     @staticmethod
     def _title_from_url(url: str) -> str:

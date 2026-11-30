@@ -123,3 +123,51 @@ def test_post_filter_blocks_hallucinated_ids_foreign_domains_and_groups_pages():
     assert groups[0].url == "https://digital.gov74.ru/docs/order.pdf"
     assert groups[0].page_numbers == [1, 2]
     assert groups[0].score == 0.032
+
+
+def test_html_pages_prioritized_over_multipage_pdf_documents():
+    pf = ResponsePostFilter(max_snippet_chars=200, max_sources=5, prefer_html_pages=True)
+    candidates = [
+        SearchHit(
+            chunk_id="pdf_p1",
+            site_id="site-a",
+            source_id="src_pdf_1",
+            url="https://ashauszn.gov74.ru/files/388p.pdf",
+            title="Постановление № 388-П",
+            source_format=DocumentFormat.PDF,
+            page_number=1,
+            text="Административный регламент выдачи удостоверения Ветеран труда.",
+            rrf_score=0.030,
+        ),
+        SearchHit(
+            chunk_id="pdf_p2",
+            site_id="site-a",
+            source_id="src_pdf_2",
+            url="https://ashauszn.gov74.ru/files/220zo.pdf",
+            title="Закон № 220-ЗО",
+            source_format=DocumentFormat.PDF,
+            page_number=5,
+            text="Закон о звании Ветеран труда Челябинской области.",
+            rrf_score=0.028,
+        ),
+        SearchHit(
+            chunk_id="html_vt",
+            site_id="site-a",
+            source_id="src_html_vt",
+            url="https://ashauszn.gov74.ru/ashauszn/activity/lgot/id/vt.htm",
+            title='Присвоение звания "Ветеран труда" и выдача удостоверения',
+            source_format=DocumentFormat.HTML,
+            text="Порядок присвоения звания Ветеран труда и выдачи удостоверения.",
+            rrf_score=0.025,
+        ),
+    ]
+
+    groups = pf.build_verified_sources(
+        site_id="site-a",
+        allowed_hosts=["ashauszn.gov74.ru"],
+        candidates=candidates,
+        selected_chunk_ids=["pdf_p1", "pdf_p2", "html_vt"],
+    )
+    assert [g.source_id for g in groups] == ["src_html_vt", "src_pdf_1", "src_pdf_2"]
+    assert groups[0].source_format == DocumentFormat.HTML
+    assert groups[1].source_format == DocumentFormat.PDF

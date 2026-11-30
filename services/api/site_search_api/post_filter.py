@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
-from site_search_common.schemas import SearchHit, SourceGroup
+from site_search_common.schemas import DocumentFormat, SearchHit, SourceGroup
 from site_search_common.url_utils import HostValidator
 
 
 class ResponsePostFilter:
     """Формирует итоговую выдачу строго из записей индекса сайта и проверяет разрешённые хосты."""
 
-    def __init__(self, max_snippet_chars: int = 340, max_sources: int = 5) -> None:
+    def __init__(
+        self,
+        max_snippet_chars: int = 340,
+        max_sources: int = 5,
+        prefer_html_pages: bool = True,
+        min_relative_score_ratio: float = 0.45,
+    ) -> None:
         self.max_snippet_chars = max_snippet_chars
         self.max_sources = max_sources
+        self.prefer_html_pages = prefer_html_pages
+        self.min_relative_score_ratio = min_relative_score_ratio
 
     def build_verified_sources(
         self,
@@ -21,7 +29,7 @@ class ResponsePostFilter:
         candidates: list[SearchHit],
         selected_chunk_ids: list[str],
     ) -> list[SourceGroup]:
-        """Отбирает только проверенные фрагменты индекса, фильтрует URL по домену и группирует по источнику."""
+        """Отбирает проверенные фрагменты индекса, фильтрует URL по домену, группирует по источнику и отдаёт приоритет веб-страницам."""
         validator = HostValidator(allowed_hosts)
         candidate_map: dict[str, SearchHit] = {c.chunk_id: c for c in candidates}
 
@@ -44,15 +52,10 @@ class ResponsePostFilter:
             seen_chunk_ids.add(cid)
             verified_hits.append(hit)
 
-        # Группировка фрагментов одного источника (ФТ-13)
+        # Группировка всех проверенных фрагментов по источнику (ФТ-13)
         grouped: dict[str, SourceGroup] = {}
-        order: list[str] = []
-
         for hit in verified_hits:
             if hit.source_id not in grouped:
-                if len(order) >= self.max_sources:
-                    continue
-                order.append(hit.source_id)
                 grouped[hit.source_id] = SourceGroup(
                     source_id=hit.source_id,
                     title=hit.title,
@@ -71,8 +74,29 @@ class ResponsePostFilter:
                 grp.matched_chunk_ids.append(hit.chunk_id)
                 if hit.rrf_score > grp.score:
                     grp.score = hit.rrf_score
+                    grp.snippet = self._make_snippet(hit.text)
 
-        return [grouped[sid] for sid in order]
+        sources = list(grouped.values())
+        if not sources:
+            return []
+
+        # Отсекаем заведомо слабый хвост относительно лучшего кандидата
+        top_score = max(s.score for s in sources)
+        if top_score > 0.0 and self.min_relative_score_ratio > 0.0:
+            cutoff = top_score * self.min_relative_score_ratio
+            filtered = [s for s in sources if s.score >= cutoff]
+            if filtered:
+                sources = filtered
+
+        # Приоритет выдачи веб-страниц (HTML), затем вложенных документов (PDF/DOCX/DOC/ODT/RTF)
+        if self.prefer_html_pages:
+            sources.sort(
+                key=lambda s: (0 if s.source_format == DocumentFormat.HTML else 1, -s.score)
+            )
+        else:
+            sources.sort(key=lambda s: -s.score)
+
+        return sources[: self.max_sources]
 
     def _make_snippet(self, text: str) -> str:
         compact = " ".join(text.split())

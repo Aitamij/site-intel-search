@@ -82,26 +82,50 @@ def build_site_index_body(embedding_dim: int = 1024) -> dict[str, Any]:
     }
 
 
+def _cap_chunks_per_source(hits: list[SearchHit], max_per_source: int = 2) -> list[SearchHit]:
+    """Ограничивает число фрагментов одного источника в ранжированном списке, чтобы многостраничные PDF не вытесняли веб-страницы."""
+    counts: dict[str, int] = {}
+    capped: list[SearchHit] = []
+    for hit in hits:
+        cnt = counts.get(hit.source_id, 0)
+        if cnt >= max_per_source:
+            continue
+        counts[hit.source_id] = cnt + 1
+        capped.append(hit)
+    return capped
+
+
 def fuse_rrf(
     bm25_hits: list[SearchHit],
     knn_hits: list[SearchHit],
     rrf_k: int = 60,
-    limit: int = 10,
+    limit: int = 30,
+    *,
+    html_boost: float = 1.35,
+    max_chunks_per_source: int = 2,
 ) -> list[SearchHit]:
-    """Объединяет списки кандидатов BM25 и k-NN алгоритмом Reciprocal Rank Fusion (ФТ-12)."""
+    """Объединяет списки кандидатов BM25 и k-NN алгоритмом Reciprocal Rank Fusion с приоритетом HTML-страниц (ФТ-12)."""
+    bm25_capped = _cap_chunks_per_source(bm25_hits, max_per_source=max_chunks_per_source)
+    knn_capped = _cap_chunks_per_source(knn_hits, max_per_source=max_chunks_per_source)
+
     merged: dict[str, SearchHit] = {}
     scores: dict[str, float] = {}
 
-    for rank, hit in enumerate(bm25_hits, start=1):
+    for rank, hit in enumerate(bm25_capped, start=1):
         scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (rrf_k + rank)
         merged[hit.chunk_id] = hit.model_copy()
 
-    for rank, hit in enumerate(knn_hits, start=1):
+    for rank, hit in enumerate(knn_capped, start=1):
         scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (rrf_k + rank)
         if hit.chunk_id in merged:
             merged[hit.chunk_id].vector_score = hit.vector_score
         else:
             merged[hit.chunk_id] = hit.model_copy()
+
+    # Приоритет веб-страниц (HTML) перед вложенными документами при сопоставимой релевантности
+    for chunk_id, item in merged.items():
+        if item.source_format == DocumentFormat.HTML and html_boost > 1.0:
+            scores[chunk_id] *= html_boost
 
     results: list[SearchHit] = []
     for chunk_id, score in sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:limit]:
