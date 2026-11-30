@@ -6,10 +6,12 @@ import logging
 import xml.etree.ElementTree as ET
 from collections import deque
 from datetime import datetime, timezone
+from typing import Callable
 from urllib.parse import urljoin
 from urllib.robotparser import RobotFileParser
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from doc_extractor.dispatcher import DocumentExtractionDispatcher
@@ -55,8 +57,10 @@ class HttpSiteCrawler:
         use_sitemap: bool = True,
         max_depth: int = 3,
         max_pages: int = 1000,
+        is_cancelled: Callable[[], bool] | None = None,
+        progress_callback: Callable[[int, int], None] | None = None,
     ) -> CrawlBatchResult:
-        """Выполняет обход сайта в ширину с учётом robots.txt, sitemap.xml и границ домена."""
+        """Выполняет обход сайта в ширину с учётом robots.txt, sitemap.xml, <base href> и границ домена."""
         result = CrawlBatchResult()
         validator = HostValidator(allowed_hosts, exclude_patterns)
         start_norm = self.normalizer.normalize(start_url)
@@ -82,6 +86,9 @@ class HttpSiteCrawler:
                         queue.append((loc, 1))
 
             while queue and len(visited) < max_pages:
+                if is_cancelled and is_cancelled():
+                    return result
+
                 current_url, depth = queue.popleft()
                 if current_url in visited:
                     continue
@@ -160,8 +167,16 @@ class HttpSiteCrawler:
                             enqueued.add(link.url)
                             queue.append((link.url, depth + 1))
 
+                if progress_callback and len(result.pages) % 5 == 0:
+                    progress_callback(len(result.pages), len(attachments_seen))
+
+            if progress_callback:
+                progress_callback(len(result.pages), len(attachments_seen))
+
             # Скачивание обнаруженных вложений
-            for att_url, (parent_url, anchor_text) in attachments_seen.items():
+            for idx, (att_url, (parent_url, anchor_text)) in enumerate(attachments_seen.items(), start=1):
+                if is_cancelled and is_cancelled():
+                    return result
                 try:
                     resp = client.get(att_url)
                 except Exception as exc:
@@ -194,6 +209,8 @@ class HttpSiteCrawler:
                         anchor_text=anchor_text,
                     )
                 )
+                if progress_callback and idx % 5 == 0:
+                    progress_callback(len(result.pages), len(attachments_seen))
         finally:
             if should_close:
                 client.close()
@@ -274,13 +291,35 @@ class SiteIndexingPipeline:
         crawl_result: CrawlBatchResult | None = None,
     ) -> CrawlJob:
         """Выполняет фоновое задание индексации, обновляя счётчики, индекс OpenSearch и журнал ошибок."""
+        job_id = job.id
+        site_id = site.id
+        site_start_url = site.start_url
+        site_index_name = site.index_name
+        site_max_file_mb = site.max_file_size_mb
+
         now = datetime.now(timezone.utc)
         job.status = JobStatus.RUNNING.value
         job.started_at = now
         db.commit()
 
+        def _is_job_stopped() -> bool:
+            status_val = db.execute(
+                select(CrawlJob.status).where(CrawlJob.id == job_id)
+            ).scalar_one_or_none()
+            return status_val is None or status_val == JobStatus.CANCELLED.value
+
+        def _update_crawl_progress(pages_cnt: int, docs_cnt: int) -> None:
+            if _is_job_stopped():
+                return
+            job.pages_crawled = pages_cnt
+            job.documents_discovered = docs_cnt
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
+
         try:
-            self.search_backend.ensure_index(site.index_name)
+            self.search_backend.ensure_index(site_index_name)
 
             batch = crawl_result or self.crawler.crawl(
                 start_url=site.start_url,
@@ -290,8 +329,16 @@ class SiteIndexingPipeline:
                 use_sitemap=site.use_sitemap,
                 max_depth=site.max_depth,
                 max_pages=site.max_pages,
+                is_cancelled=_is_job_stopped,
+                progress_callback=_update_crawl_progress,
             )
 
+            if _is_job_stopped():
+                logger.info("Задание %s отменено или сайт удалён — завершение без записи.", job_id)
+                return job
+
+            job.pages_crawled = 0
+            job.documents_discovered = 0
             seen_source_ids: set[str] = set()
 
             # Фиксируем сетевые/HTTP-ошибки этапа обхода
@@ -299,7 +346,9 @@ class SiteIndexingPipeline:
                 self._record_error(db, job, url=err_url, stage="crawl", code=err_code, message=err_msg)
 
             # 1. Обработка HTML-страниц
-            for page in batch.pages:
+            for idx, page in enumerate(batch.pages, start=1):
+                if idx % 10 == 0 and _is_job_stopped():
+                    return job
                 job.pages_crawled += 1
                 try:
                     html_str = page.body.decode("utf-8", errors="replace")
@@ -312,7 +361,7 @@ class SiteIndexingPipeline:
                     seen_source_ids.add(source_id)
 
                     chunks = self.chunker.chunk_html_page(
-                        site_id=site.id,
+                        site_id=site_id,
                         url=cleaned.url,
                         title=cleaned.title,
                         text=cleaned.text,
@@ -328,18 +377,18 @@ class SiteIndexingPipeline:
                         chunk.embedding = vec
 
                     indexed_cnt = self.search_backend.replace_source_chunks(
-                        site.index_name, source_id, chunks
+                        site_index_name, source_id, chunks
                     )
                     self._upsert_indexed_source(
                         db,
-                        site_id=site.id,
+                        site_id=site_id,
                         source_id=source_id,
                         url=cleaned.url,
                         title=cleaned.title,
                         source_format=DocumentFormat.HTML.value,
                         content_hash=cleaned.content_hash,
                         chunks_count=indexed_cnt,
-                        job_id=job.id,
+                        job_id=job_id,
                     )
                     job.pages_indexed += 1
                     job.chunks_indexed += indexed_cnt
@@ -347,12 +396,18 @@ class SiteIndexingPipeline:
                     self._record_error(
                         db, job, url=page.url, stage="html_index", code="html_error", message=str(exc)
                     )
+                if idx % 15 == 0:
+                    db.commit()
 
+            if _is_job_stopped():
+                return job
             db.commit()
 
             # 2. Обработка вложений (PDF + OCR, DOC, DOCX, ODT, RTF)
-            max_bytes = site.max_file_size_mb * 1024 * 1024
-            for att in batch.attachments:
+            max_bytes = site_max_file_mb * 1024 * 1024
+            for idx, att in enumerate(batch.attachments, start=1):
+                if idx % 5 == 0 and _is_job_stopped():
+                    return job
                 job.documents_discovered += 1
                 try:
                     extracted = self.doc_dispatcher.extract_bytes(
@@ -367,7 +422,7 @@ class SiteIndexingPipeline:
                     seen_source_ids.add(source_id)
 
                     chunks = self.chunker.chunk_extracted_document(
-                        site_id=site.id,
+                        site_id=site_id,
                         document=extracted,
                     )
                     if not chunks:
@@ -380,18 +435,18 @@ class SiteIndexingPipeline:
                         chunk.embedding = vec
 
                     indexed_cnt = self.search_backend.replace_source_chunks(
-                        site.index_name, source_id, chunks
+                        site_index_name, source_id, chunks
                     )
                     self._upsert_indexed_source(
                         db,
-                        site_id=site.id,
+                        site_id=site_id,
                         source_id=source_id,
                         url=extracted.source_url,
                         title=extracted.title,
                         source_format=extracted.source_format.value,
                         content_hash=extracted.content_hash,
                         chunks_count=indexed_cnt,
-                        job_id=job.id,
+                        job_id=job_id,
                     )
                     job.documents_indexed += 1
                     job.ocr_pages_processed += extracted.ocr_pages_count
@@ -404,6 +459,11 @@ class SiteIndexingPipeline:
                     self._record_error(
                         db, job, url=att.url, stage="doc_index", code="doc_error", message=str(exc)
                     )
+                if idx % 10 == 0:
+                    db.commit()
+
+            if _is_job_stopped():
+                return job
 
             # 3. Подтверждённое удаление устаревших источников (ФТ-11)
             removed_count = self._prune_deleted_sources(
@@ -428,12 +488,18 @@ class SiteIndexingPipeline:
             db.commit()
             return job
         except Exception as exc:
-            logger.exception("Критическая ошибка задания индексации %s", job.id)
-            job.status = JobStatus.FAILED.value
-            job.summary_message = f"Критическая ошибка задания: {exc}"
-            job.finished_at = datetime.now(timezone.utc)
-            self._record_error(db, job, url=site.start_url, stage="pipeline", code="fatal", message=str(exc))
-            db.commit()
+            logger.exception("Критическая ошибка задания индексации %s", job_id)
+            db.rollback()
+            fresh_job = db.get(CrawlJob, job_id)
+            if fresh_job is not None and fresh_job.status != JobStatus.CANCELLED.value:
+                fresh_job.status = JobStatus.FAILED.value
+                fresh_job.summary_message = f"Критическая ошибка задания: {exc}"
+                fresh_job.finished_at = datetime.now(timezone.utc)
+                self._record_error(
+                    db, fresh_job, url=site_start_url, stage="pipeline", code="fatal", message=str(exc)
+                )
+                db.commit()
+                return fresh_job
             return job
 
     @staticmethod

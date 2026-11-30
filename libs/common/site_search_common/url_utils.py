@@ -25,6 +25,7 @@ DEFAULT_TRACKING_PARAMS: frozenset[str] = frozenset(
         "order",
         "view",
         "print",
+        "easy",
         "sphrase_id",
         "clear_cache",
     }

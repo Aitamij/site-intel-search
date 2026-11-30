@@ -87,8 +87,16 @@
     }
   }
 
+  function resetJobErrorsPanel() {
+    $("job-errors-panel").classList.add("hidden");
+    $("job-errors-title").textContent = "Журнал ошибок задания";
+    $("job-errors-summary").textContent = "";
+    $("job-errors-body").innerHTML = "";
+  }
+
   function logout() {
     stopPolling();
+    resetJobErrorsPanel();
     state.token = "";
     state.admin = null;
     localStorage.removeItem(TOKEN_KEY);
@@ -160,6 +168,7 @@
 
   function renderDashboard() {
     stopPolling();
+    resetJobErrorsPanel();
     state.selectedSiteId = null;
     $("nav-dashboard").classList.add("active");
     renderSidebarSites();
@@ -226,6 +235,11 @@
 
   async function openSiteDetail(siteId, tabName) {
     stopPolling();
+    resetJobErrorsPanel();
+    $("active-job-banner").classList.add("hidden");
+    $("active-job-banner").innerHTML = "";
+    $("jobs-table-body").innerHTML =
+      '<tr><td colspan="8" class="muted">Загрузка журнала заданий...</td></tr>';
     state.selectedSiteId = siteId;
     $("nav-dashboard").classList.remove("active");
     renderSidebarSites();
@@ -241,6 +255,9 @@
 
   function switchTab(tabName) {
     state.activeTab = tabName;
+    if (tabName !== "jobs") {
+      resetJobErrorsPanel();
+    }
     document.querySelectorAll(".tab-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tabName);
     });

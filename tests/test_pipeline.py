@@ -44,7 +44,7 @@ def _start_static_server(directory: Path) -> tuple[socketserver.TCPServer, int]:
 
 def test_url_normalizer_and_host_validator():
     norm = UrlNormalizer()
-    u1 = norm.normalize("https://Digital.Gov74.ru/support/family/?utm_source=vk&sort=asc&page=2#top")
+    u1 = norm.normalize("https://Digital.Gov74.ru/support/family/?utm_source=vk&sort=asc&easy=true&page=2#top")
     u2 = norm.normalize("https://digital.gov74.ru/support/family?page=2")
     assert u1 == u2 == "https://digital.gov74.ru/support/family?page=2"
 
@@ -56,6 +56,43 @@ def test_url_normalizer_and_host_validator():
     assert validator.is_crawlable("https://digital.gov74.ru/print/family") is False
     assert validator.is_crawlable("https://digital.gov74.ru/admin/settings") is False
     assert validator.is_crawlable("https://evil.example.com/support") is False
+
+
+def test_html_cleaner_respects_base_href_and_strips_nav_for_listing_check():
+    cleaner = HtmlContentCleaner()
+    html = """<!DOCTYPE html>
+    <html lang="ru">
+    <head>
+      <base href="https://ashauszn.gov74.ru/">
+      <title>Постановление</title>
+    </head>
+    <body>
+      <header><nav>
+        <a href="ashauszn/overview.htm">Об учреждении</a>
+        <a href="ashauszn/documents.htm">Документы</a>
+        <a href="ashauszn/documents/normact.htm">НПА</a>
+        <a href="ashauszn/contacts.htm">Контакты</a>
+      </nav></header>
+      <div class="content">
+        <h1>Положение об Управлении социальной защиты населения</h1>
+        <p>Настоящее положение определяет полномочия, права и порядок организации деятельности
+        Управления социальной защиты населения администрации Ашинского муниципального округа.
+        Граждане имеют право на получение мер социальной поддержки, ежемесячных и единовременных
+        выплат, а также консультаций в многофункциональных центрах предоставления государственных
+        и муниципальных услуг.</p>
+        <a href="files/norm_act/polozhenie.pdf">Скачать документ (pdf)</a>
+      </div>
+    </body>
+    </html>"""
+
+    cleaned = cleaner.clean(
+        html, "https://ashauszn.gov74.ru/ashauszn/documents/view/npa.htm?id=11625407@normAct"
+    )
+    assert cleaned.is_listing is False
+    page_urls = {l.url for l in cleaned.page_links}
+    att_urls = {a.url for a in cleaned.attachment_links}
+    assert "https://ashauszn.gov74.ru/ashauszn/documents/normact.htm" in page_urls
+    assert "https://ashauszn.gov74.ru/files/norm_act/polozhenie.pdf" in att_urls
 
 
 def test_html_cleaner_removes_nav_and_detects_listing():

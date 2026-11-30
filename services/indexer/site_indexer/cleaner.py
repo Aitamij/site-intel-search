@@ -6,7 +6,7 @@ import hashlib
 import os
 import re
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import trafilatura
 from bs4 import BeautifulSoup
@@ -68,9 +68,17 @@ class ListingPageDetector:
         if meta_type and str(meta_type.get("content", "")).lower() == "listing":
             return True
 
-        main_block = soup.find("main") or soup.find("article") or soup.body
-        if main_block is None:
+        # Если trafilatura извлекла содержательный текст (не шапку/меню), страница не является простым перечнем
+        if text_len >= 600:
             return False
+
+        main_block = soup.find("main") or soup.find("article")
+        if main_block is None:
+            # На сайтах без семантических тегов <main>/<article> исключаем шапку, меню и подвал
+            clone = BeautifulSoup(str(soup.body or soup), "lxml")
+            for tag in clone(["script", "style", "noscript", "nav", "header", "footer", "aside"]):
+                tag.decompose()
+            main_block = clone
 
         total_block_text = main_block.get_text(" ", strip=True)
         if not total_block_text:
@@ -81,11 +89,14 @@ class ListingPageDetector:
         link_density = link_text_len / max(len(total_block_text), 1)
 
         path = urlparse(url).path.lower().rstrip("/")
-        is_hint_path = any(path.endswith(hint) or path.endswith(f"{hint}/index.html") for hint in self._LISTING_URL_HINTS)
+        is_hint_path = any(
+            path.endswith(hint) or path.endswith(f"{hint}/index.html")
+            for hint in self._LISTING_URL_HINTS
+        )
 
         if link_density >= self.max_link_density and len(links) >= 4:
             return True
-        if is_hint_path and link_density >= 0.45 and text_len < 900:
+        if is_hint_path and link_density >= 0.45 and text_len < 600:
             return True
         return False
 
@@ -177,12 +188,20 @@ class HtmlContentCleaner:
         seen_pages: set[str] = set()
         seen_attachments: set[str] = set()
 
+        # Учитываем HTML-тег <base href="..."> (критично для порталов на платформе gov74.ru и аналогов)
+        effective_base = base_url
+        base_tag = soup.find("base", href=True)
+        if base_tag:
+            raw_base = str(base_tag["href"]).strip()
+            if raw_base:
+                effective_base = urljoin(base_url, raw_base)
+
         for anchor in soup.find_all("a", href=True):
             raw_href = str(anchor["href"]).strip()
             if not raw_href or raw_href.startswith(("#", "mailto:", "tel:", "javascript:")):
                 continue
             try:
-                norm_url = self.url_normalizer.normalize(raw_href, base_url=base_url)
+                norm_url = self.url_normalizer.normalize(raw_href, base_url=effective_base)
             except ValueError:
                 continue
 
